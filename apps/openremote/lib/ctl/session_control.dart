@@ -27,6 +27,11 @@ class CtlError implements Exception {
   String toString() => message;
 }
 
+// Desktop only. Keep the user's selection distinct from the last host ACK.
+abstract interface class AutoBitrateStats {
+  int? get autoCeilingBps;
+}
+
 /// What session commands need from a session page: the desktop
 /// [RemoteScreenState] and the phone session page both provide it.
 abstract interface class CtlScreen {
@@ -112,6 +117,9 @@ class SessionControl {
         return info(device, s);
       case 'session.stats':
         final stats = statsJson(s.ctlStats?.value);
+        if (s case AutoBitrateStats(:final autoCeilingBps)) {
+          stats?['autoCeilingBps'] = autoCeilingBps;
+        }
         return stats;
       case 'session.multiscreen-stats':
         return _waitFor(device, {'multiscreen-stats'}, const Duration(seconds: 4));

@@ -23,6 +23,7 @@ import '../remote_keys.dart';
 import '../logging/app_logger.dart';
 import '../logging/session_data.dart' show codecSettings;
 import '../strings.dart';
+import 'session/direct_bitrate.dart';
 import 'session/remote_models.dart';
 import 'session/remote_stats_tracker.dart';
 import 'session/session_protocol.dart';
@@ -134,7 +135,7 @@ class RemoteScreen extends StatefulWidget {
 
 class RemoteScreenState extends State<RemoteScreen>
     with WidgetsBindingObserver
-    implements CtlScreen {
+    implements CtlScreen, AutoBitrateStats {
   @override
   ValueListenable<RemoteStats>? get ctlStats => widget.stats;
   @override
@@ -176,6 +177,7 @@ class RemoteScreenState extends State<RemoteScreen>
   void _expireRecovery() {
     if (!mounted) return;
     _retry?.cancel();
+    _auto.reset();
     unawaited(_events?.cancel());
     _events = null;
     unawaited(_viewer?.stop());
@@ -192,6 +194,71 @@ class RemoteScreenState extends State<RemoteScreen>
   ({String id, int? requested})? _bitrateChange;
   int _bitrateRetries = 0;
   int? _confirmedBitrate;
+  final _auto = DirectBitrate();
+  final _autoIds = SessionChangeIds('abr');
+  bool _qualityReady = false;
+
+  @override
+  int? get autoCeilingBps => _confirmedBitrate == null ? _auto.applied : null;
+
+  bool _directVideo(RemoteStats s) =>
+      defaultTargetPlatform == TargetPlatform.windows &&
+      s.route == 'direct' && s.protocol == 'udp' &&
+      !s.usesColorStream && (widget.multiScreen?.epoch ?? 0) == 0 &&
+      widget.multiScreen?.changing != true && widget.remoteWindows?.mainPaused != true;
+
+  bool get _automatic => _qualityReady && _confirmedBitrate == null &&
+      _bitrateChange == null && _bitrateRetry?.isActive != true &&
+      (!_restoreBitratePending || (widget.preferredBitrate ?? 0) == 0);
+
+  void _sampleBitrate(Map<String, Object?> event) {
+    final s = widget.stats?.value;
+    final viewer = _viewer;
+    final kbps = event['videoKbps'];
+    if (s == null || viewer == null || kbps is! num || !_automatic ||
+        _auto.pending || _phase != RemotePhase.streaming ||
+        s.pending || s.codecPending || widget.displays?.busy == true ||
+        _formatRetry != null || _restoreBitratePending) {
+      return;
+    }
+    final max = automaticBitrateLimit(s.maxBitrate);
+    if (!_directVideo(s)) {
+      // Return an adapted session to the stock budget when leaving direct UDP.
+      if (_auto.applied != null && _auto.applied != max &&
+          s.route != null && s.protocol != null) {
+        _auto.send(_autoIds.next(), max, viewer.setBitrate);
+      }
+      return;
+    }
+    final rate = _auto.sample(maximum: max, kbps: kbps.toDouble(),
+        loss: (event['loss'] as num?)?.toDouble(), rtt: s.rtt);
+    if (rate != null) _auto.send(_autoIds.next(), rate, viewer.setBitrate);
+  }
+
+  // Serialize the guard and format request: the host rejects simultaneous
+  // quality changes. Never block the format indefinitely on a lost reply.
+  void _beforeFormat(void Function() send) {
+    final s = widget.stats?.value;
+    final viewer = _viewer;
+    if (viewer == null || s == null || !_automatic || !_directVideo(s)) {
+      send();
+      return;
+    }
+    if (_auto.pending) {
+      _auto.afterReply(() => _beforeFormat(send));
+      return;
+    }
+    final rate = _auto.beforeFormat(automaticBitrateLimit(s.maxBitrate));
+    if (_auto.applied == rate) {
+      _auto.settle(rate);
+      send();
+      return;
+    }
+    _auto.send(_autoIds.next(), rate, viewer.setBitrate);
+    _auto.afterReply(() {
+      if (mounted && viewer == _viewer) send();
+    });
+  }
 
   /// Resolution and route for the session bar.
   String? route;
@@ -517,6 +584,8 @@ class RemoteScreenState extends State<RemoteScreen>
     _bitrateRetry?.cancel();
     _bitrateChange = null;
     _confirmedBitrate = null;
+    _qualityReady = false;
+    _auto.reset();
     _restoreBitratePending = false;
     _initialHostFps = null;
     _requestedStreamFormat = null;
@@ -617,8 +686,10 @@ class RemoteScreenState extends State<RemoteScreen>
         _preferredFormatId = id;
         widget.streamStalls?.settingsChanged();
         _stat((s) => s.copyWith(pending: true));
-        viewer.setVideoFormat(id, format.limit.width.toInt(), format.limit.height.toInt(),
-          format.fps, fixedSize: format.fixedSize);
+        _beforeFormat(() => viewer.setVideoFormat(
+          id, format.limit.width.toInt(), format.limit.height.toInt(),
+          format.fps, fixedSize: format.fixedSize,
+        ));
         return;
       }
     }
@@ -664,7 +735,10 @@ class RemoteScreenState extends State<RemoteScreen>
     if (viewer == null) return;
     widget.streamStalls?.settingsChanged();
     final maximum = widget.stats?.value.maxBitrate ?? defaultSessionBitrate;
-    final requested = math.min(bitrate ?? defaultSessionBitrate, maximum);
+    final stats = widget.stats?.value;
+    final initial = stats != null && _directVideo(stats)
+        ? DirectBitrate.start : defaultSessionBitrate;
+    final requested = math.min(bitrate ?? initial, maximum);
     final id = _changeIds.next();
     _bitrateChange = (id: id, requested: bitrate);
     viewer.setBitrate(id, requested);
@@ -711,18 +785,16 @@ class RemoteScreenState extends State<RemoteScreen>
   /// [fps].
   @override
   void setVideoFormat(Size limit, int fps, {bool fixedSize = false}) {
-    if (requestSessionVideoFormat(
-      viewer: _viewer,
-      stats: widget.stats?.value,
-      displays: widget.displays,
-      streamStalls: widget.streamStalls,
-      changeIds: _changeIds,
-      limit: limit,
-      fixedSize: fixedSize,
-      fps: fps,
-    )) {
-      _stat((s) => s.copyWith(pending: true));
+    final viewer = _viewer;
+    final s = widget.stats?.value;
+    if (viewer == null || s == null || !s.formatReady || s.pending ||
+        s.codecPending || widget.displays?.busy == true) {
+      return;
     }
+    widget.streamStalls?.settingsChanged();
+    _stat((s) => s.copyWith(pending: true));
+    _beforeFormat(() => viewer.setVideoFormat(_changeIds.next(),
+        limit.width.toInt(), limit.height.toInt(), fps, fixedSize: fixedSize));
   }
 
   void _sendDisplay(Map<String, Object> command) {
@@ -741,6 +813,13 @@ class RemoteScreenState extends State<RemoteScreen>
 
   void _onEvent(Map<String, Object?> e) {
     if (!mounted) return;
+    final id = e['id'];
+    if ((e['kind'] == 'quality-applied' || e['kind'] == 'quality-error') &&
+        id is String && id.startsWith('abr')) {
+      _auto.finish(id, e['kind'] == 'quality-applied'
+          ? (e['bitrate'] as num?)?.toInt() : null);
+      return;
+    }
     if (_awdlNotice.receive(e)) {
       _awdlNotice.show(context);
       return;
@@ -792,6 +871,7 @@ class RemoteScreenState extends State<RemoteScreen>
       case 'route':
         _statsTracker.applyRoute(e);
         route = e['route'] as String? ?? route;
+        _sampleBitrate(e);
       case 'video-adapted':
         showAdaptationNotice(context, e);
         _stat((s) => applyQualityOrVideoEvent(s, e, updateNative: true));
@@ -800,6 +880,7 @@ class RemoteScreenState extends State<RemoteScreen>
         _stat((s) => applyQualityOrVideoEvent(s, e, updateNative: true));
         if (e['kind'] == 'quality-ready') {
           _initialHostFps ??= (e['fps'] as num?)?.toInt();
+          _qualityReady = true;
           _restoreBitratePending = true;
         } else if (_preferredFormatId == e['id']) {
           _preferredFormatId = null;
@@ -891,6 +972,8 @@ class RemoteScreenState extends State<RemoteScreen>
         if (change == null || change.id != e['id']) break;
         _bitrateChange = null;
         if (e['kind'] == 'quality-applied') {
+          _auto.settle(change.requested == null
+              ? (e['bitrate'] as num?)?.toInt() : null);
           _confirmedBitrate = change.requested == null
               ? null
               : (e['bitrate'] as num?)?.toInt();
@@ -912,6 +995,12 @@ class RemoteScreenState extends State<RemoteScreen>
           case 'waiting':
             if (!_recovery.active) _set(RemotePhase.waiting);
           case 'recovering':
+            if (_auto.waitingForFormat) {
+              _requestedStreamFormat = null;
+              _preferredFormatId = null;
+              _stat((s) => s.copyWith(pending: false));
+            }
+            _auto.reset();
             _recovery.begin(_expireRecovery);
             _stat((s) => resetStatsForRecovery(_statsTracker, s));
             _set(RemotePhase.switching);
@@ -1035,6 +1124,7 @@ class RemoteScreenState extends State<RemoteScreen>
     widget.onMicrophoneEvent?.call(const {'kind': 'microphone-unavailable'});
     unawaited(_events?.cancel());
     _events = null;
+    _auto.reset();
     final old = _viewer;
     _viewer = null;
     widget.multiScreen?.bind(null);
@@ -1067,6 +1157,7 @@ class RemoteScreenState extends State<RemoteScreen>
     _awdlNotice.close();
     widget.multiScreen?.removeListener(_multiScreenChanged);
     widget.remoteWindows?.removeListener(_remoteWindowsChanged);
+    _auto.reset();
     _statsTracker.cancelAll();
     SessionControl.detach(_controlKey, this);
     WidgetsBinding.instance.removeObserver(this);
