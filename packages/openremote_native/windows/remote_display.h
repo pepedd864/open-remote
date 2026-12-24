@@ -17,6 +17,7 @@
 #include "remote_service.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cwctype>
 #include <functional>
 #include <optional>
@@ -112,6 +113,63 @@ struct Screen {
   bool managed;
 };
 
+// An otherwise empty desktop may grow again when Windows activates the
+// driver's reserved outputs after OpenScreen returns. Only watch startup,
+// and yield to explicit layout changes or a different desktop immediately.
+class HeadlessStartup {
+  using Clock = std::chrono::steady_clock;
+
+ public:
+  void Start(const Screen& screen, Clock::time_point now = Clock::now()) {
+    if (!screen.managed || !screen.primary || screen.device.empty()) return;
+    primary_ = screen.device;
+    until_ = now + std::chrono::seconds(15);
+    attempts_ = 3;
+  }
+
+  void Cancel() { attempts_ = 0; }
+
+  bool ShouldTrim(const Screen& current, const std::vector<Screen>& screens,
+                  Clock::time_point now = Clock::now()) {
+    if (!attempts_) return false;
+    if (now >= until_ || !current.managed || !current.primary || current.device != primary_ ||
+        !std::all_of(screens.begin(), screens.end(), [](const Screen& s) { return s.managed; })) {
+      Cancel();
+      return false;
+    }
+    if (screens.size() < 2) return false;
+    --attempts_;
+    return true;
+  }
+
+ private:
+  std::wstring primary_;
+  Clock::time_point until_{};
+  int attempts_ = 0;
+};
+
+// Only detach other paths if the captured device is still the sole primary
+// of an exclusively OpenRemote desktop. Never guess from enumeration order.
+template <class Owned, class Name>
+bool KeepHeadlessPrimary(std::vector<DISPLAYCONFIG_PATH_INFO>& paths,
+                         const std::vector<DISPLAYCONFIG_MODE_INFO>& modes,
+                         const std::wstring& device, Owned owned, Name name) {
+  if (device.empty() || paths.size() < 2) return false;
+  std::optional<DISPLAYCONFIG_PATH_INFO> primary;
+  for (const auto& path : paths) {
+    const auto index = path.sourceInfo.modeInfoIdx;
+    if (!owned(path, true) || index >= modes.size() ||
+        modes[index].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) return false;
+    const auto& position = modes[index].sourceMode.position;
+    if (position.x || position.y) continue;
+    if (primary || name(path.sourceInfo) != device) return false;
+    primary = path;
+  }
+  if (!primary) return false;
+  paths = {*primary};
+  return true;
+}
+
 inline std::vector<Screen> Screens() {
   std::vector<Screen> screens;
   ::EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM out) -> BOOL {
@@ -193,10 +251,11 @@ inline bool AnyPhysicalScreen() { return PreferredPhysicalScreen().has_value(); 
 
 // Operations on the service-owned driver's extended desktop outputs.
 // Caller holds the host topology mutex, including during startup recovery.
-bool SaveDesktop();
+bool SaveDesktop(bool& was_empty);
 bool RecoverDesktop(const std::function<bool()>& close_managed);
 int Capacity();
-std::optional<Screen> OpenScreen(int width, int height, bool provision_headless = false);
+std::optional<Screen> OpenScreen(int width, int height, bool provision_headless = false, bool* provisioned = nullptr);
+bool TrimHeadlessExtras(const std::wstring& device);
 bool CloseScreen(const std::wstring& device);
 std::optional<Screen> OpenSecondScreen(int width, int height, bool* provisioned);
 bool PlaceSecondScreenOnRight(const std::wstring& device);

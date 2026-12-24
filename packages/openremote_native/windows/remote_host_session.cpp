@@ -671,6 +671,7 @@ void HostSession::Receive(const EncodableMap& event) {
         });
   } else if (kind.rfind("multiscreen-", 0) == 0) {
     if (!multiscreen_enabled_) return;
+    if (kind == "multiscreen-start") headless_startup_.Cancel();
     auto command = event;
     command[V("cursor")] = EncodableValue(remote_cursor_);
     if (desk_ && desk_->SupportsMultiScreen()) {
@@ -835,6 +836,7 @@ void HostSession::StartPreparedCapture() {
     // Reserve the other connectors now, leaving just the primary path active.
     std::thread([weak, writer, event, desk_checked = desk_checked_] {
       std::optional<virtual_display::Screen> initial;
+      bool was_empty = false, provisioned = false;
       {
         std::lock_guard<std::mutex> lock(virtual_topology);
         const auto session = weak.lock();
@@ -849,7 +851,7 @@ void HostSession::StartPreparedCapture() {
         // Replace the stale value only after a fresh, complete CCD read.
         if (!virtual_display::RecoverDesktop(CloseManagedScreens))
           RemoteLog("rebasing stale display snapshot on current desktop");
-        if (!virtual_display::SaveDesktop()) {
+        if (!virtual_display::SaveDesktop(was_empty)) {
           OnMain([weak] {
             if (const auto active = weak.lock()) active->Finish("Cannot snapshot or restore the desktop");
           });
@@ -867,16 +869,17 @@ void HostSession::StartPreparedCapture() {
             // not restart the only adapter keeping this desktop alive.
             initial = virtual_display::OpenScreen(
                 std::clamp(static_cast<int>(json::Num(event, "width", 1920)), 640, 7680),
-                std::clamp(static_cast<int>(json::Num(event, "height", 1080)), 480, 4320), true);
+                std::clamp(static_cast<int>(json::Num(event, "height", 1080)), 480, 4320), true, &provisioned);
           }
         }
       }
       auto link = desk_checked ? nullptr : OpenDesk(writer, json::Str(event, "mode") == "control");
-      OnMain([weak, link, initial, desk_checked] {
+      OnMain([weak, link, initial, desk_checked, new_desktop = was_empty && provisioned] {
         auto self = weak.lock();
         if (!self || self->closed_) return;
         self->opening_desk_ = false;
         if (initial) {
+          if (new_desktop) self->headless_startup_.Start(*initial);
           self->show_managed_screens_ = initial->managed || !virtual_display::Device().empty();
           self->format_.display = initial->device;
         }
@@ -1222,10 +1225,33 @@ EncodableMap HostSession::ModeState() const {
   return {{V("modes"), EncodableValue(modes)}, {V("mode"), EncodableValue(current)}};
 }
 
-void HostSession::AnnounceDisplays() {
+void HostSession::AnnounceDisplays(bool check_startup) {
   const auto current = virtual_display::FindScreen(format_.display);
   if (!current) return;
   const auto screens = SessionScreens(show_managed_screens_);
+  if (check_startup && streamer_ && !changing_display_ && headless_startup_.ShouldTrim(*current, screens)) {
+    // Reuse the normal inventory tick. Keep SetDisplayConfig off the UI
+    // thread and serialize it with manual changes and disconnect recovery.
+    changing_display_ = true;
+    std::thread([weak = weak_from_this(), device = current->device] {
+      bool trimmed;
+      {
+        std::lock_guard<std::mutex> lock(virtual_topology);
+        const auto self = weak.lock();
+        if (!self || self->closed_) return;
+        trimmed = virtual_topology_owner == self.get() && virtual_display::TrimHeadlessExtras(device);
+      }
+      OnMain([weak, trimmed] {
+        const auto self = weak.lock();
+        if (!self || self->closed_) return;
+        self->changing_display_ = false;
+        if (trimmed && self->streamer_) self->streamer_->RequestKeyframe();
+        if (!trimmed) RemoteLog("headless startup display cleanup not confirmed");
+        self->AnnounceDisplays(false);
+      });
+    }).detach();
+    return;
+  }
   const bool driver = virtual_display::Installed();
   const int dwm_refresh = DwmActualRefreshMilliHz();
   EncodableList displays;
@@ -1356,6 +1382,8 @@ void HostSession::ChangeDisplay(const std::string& operation, const EncodableMap
       if (original == 0) return reject("This display does not offer scaling options");
     }
   }
+  if (add || remove || (select && current->id != target_id) || operation == "display-primary")
+    headless_startup_.Cancel();
   if (!id.empty()) managed_displays_ = true;
   const bool show_managed = show_managed_screens_;
   const std::wstring device = add ? std::wstring{} : target->device;

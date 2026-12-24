@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "remote_channel_internal.h"
+#include "remote_display.h"
 #include "remote_media.h"
 
 namespace openremote_native {
@@ -90,7 +91,7 @@ class HostSession : public std::enable_shared_from_this<HostSession> {
   void CompleteDisplayChange(const std::string& id, const std::wstring& added, const std::string& problem,
                              int width, int height, bool switch_keyframe, const std::function<void(bool)>& done);
   void SwitchVirtualDisplay(bool on, std::function<void(bool)> done);
-  void AnnounceDisplays();
+  void AnnounceDisplays(bool check_startup = true);
   bool RestorePrimary(const std::wstring& excluded = {});
   void ChangeDisplay(const std::string& operation, const flutter::EncodableMap& event,
                      std::function<void(bool)> done = {});
@@ -120,6 +121,7 @@ class HostSession : public std::enable_shared_from_this<HostSession> {
   bool cleaning_displays_ = false;
   bool managed_displays_ = false;
   bool changing_display_ = false;
+  virtual_display::HeadlessStartup headless_startup_;
   std::string reported_displays_;
   bool desk_tried_ = false;
   bool opening_desk_ = false;

@@ -250,12 +250,25 @@ bool SetPrimary(const std::wstring& device) {
   return false;
 }
 
-std::optional<Screen> OpenScreen(int width, int height, bool provision_headless) {
+bool TrimHeadlessExtras(const std::wstring& device) {
+  // Re-read CCD under the topology lock. GDI names alone do not establish
+  // ownership, and a real monitor may have arrived since the last inventory.
+  auto active = Query(QDC_ONLY_ACTIVE_PATHS);
+  if (!KeepHeadlessPrimary(active.paths, active.modes, device, IsOwned, SourceName)) return false;
+  if (!Apply(active)) return false;
+  const auto live = Query(QDC_ONLY_ACTIVE_PATHS);
+  return live.paths.size() == 1 && SameTarget(live.paths.front().targetInfo, active.paths.front().targetInfo) &&
+         SourceName(live.paths.front().sourceInfo) == device;
+}
+
+std::optional<Screen> OpenScreen(int width, int height, bool provision_headless, bool* provisioned) {
+  if (provisioned) *provisioned = false;
   if (!Installed() || !ValidSize(width, height)) return std::nullopt;
   auto available = Available();
   const bool provision = available.empty();
   if (provision) {
     if (!Request(true, width, height, nullptr, 4)) return std::nullopt;
+    if (provisioned) *provisioned = true;
     int last_owned_active = -1;
     int stable_checks = 0;
     for (int attempt = 0; attempt < 40; ++attempt) {
@@ -818,13 +831,14 @@ bool RestoreDesktop(Desktop& saved, const std::function<bool()>& close_managed) 
 
 }  // namespace
 
-bool SaveDesktop() {
+bool SaveDesktop(bool& was_empty) {
   const auto name = JournalName();
   bool queried = false;
   const auto active = Query(QDC_ONLY_ACTIVE_PATHS, &queried);
   if (!queried || name.empty() || active.paths.size() > 32 || active.modes.size() > 64 ||
       (active.paths.empty() && !Screens().empty())) return false;
   Desktop saved{};
+  was_empty = active.paths.empty();
   saved.count = static_cast<UINT32>(active.paths.size());
   saved.mode_count = static_cast<UINT32>(active.modes.size());
   std::copy(active.paths.begin(), active.paths.end(), saved.paths);
