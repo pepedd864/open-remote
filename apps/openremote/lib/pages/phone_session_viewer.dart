@@ -5,6 +5,8 @@
 
 part of 'phone_session.dart';
 
+enum _H265Fallback { idle, pending, finished }
+
 /// Live viewer lifecycle, viewer events, cursor shape and video quality.
 extension _SessionViewer on _PhoneSessionPageState {
   void _chooseMultiScreen(MultiScreenMode mode) {
@@ -26,6 +28,8 @@ extension _SessionViewer on _PhoneSessionPageState {
     _streamStalls.beginConnection(rebuilding: switching);
     _diagnostics?.mark('viewerStart');
     _qualityReady = false;
+    _h265Fallback = _H265Fallback.idle;
+    _codecOptionsReady = false;
     _requestedStreamFormat = null;
     _qualityRetry?.cancel();
     _qualityRetry = null;
@@ -393,6 +397,7 @@ extension _SessionViewer on _PhoneSessionPageState {
         _syncCursorVisibility();
         _restoreSecurityPreferences();
       case 'video-size':
+        _h265Fallback = _H265Fallback.finished;
         if (!_receivedFirstFrame) {
           _receivedFirstFrame = true;
           widget.onFirstFrame?.call();
@@ -484,7 +489,16 @@ extension _SessionViewer on _PhoneSessionPageState {
           _showHDR = e['codec'] == 'h265-hdr';
           _colorTextureId = (e['textureId'] as num?)?.toInt();
         });
+      case 'video-decoder-unavailable':
+        // Android exhausted its local decoder configurations. This event
+        // and the host's codec list travel independently.
+        if (defaultTargetPlatform == TargetPlatform.android &&
+            e['codec'] == 'h265' &&
+            _h265Fallback == _H265Fallback.idle) {
+          _h265Fallback = _H265Fallback.pending;
+        }
       case 'codec-options':
+        _codecOptionsReady = e['codecs'] is List;
         _setState(() {
           if (e['trueColorHardware'] case final bool supported) {
             _trueColorHardware = supported;
@@ -537,6 +551,7 @@ extension _SessionViewer on _PhoneSessionPageState {
           _restoreSecurityPreferences();
         }
       case 'error':
+        _h265Fallback = _H265Fallback.finished;
         _stopSessionMicrophone();
         if (_remote?.isAssist == false && _recovery.retry(e, background: _inBackground) &&
             (_manualReconnect || _recovery.active || e['errorCode'] != 'account_host_unavailable' || _hostReconnectAttempt == null)) {
@@ -582,6 +597,7 @@ extension _SessionViewer on _PhoneSessionPageState {
         });
         if (problem != null) unawaited(_retryAssistCode(problem));
       case 'ended':
+        _h265Fallback = _H265Fallback.finished;
         _recovery.end();
         _switchingToControl = false;
         _switchingWaitingApproval = false;
@@ -595,6 +611,7 @@ extension _SessionViewer on _PhoneSessionPageState {
           _stopSessionMicrophone();
         });
     }
+    _tryH264Fallback();
     restoreDisplaysIfReady(
       _displays,
       e,
@@ -674,6 +691,29 @@ extension _SessionViewer on _PhoneSessionPageState {
     _ => s.videoColorError,
   };
 
+  void _tryH264Fallback() {
+    if (_h265Fallback != _H265Fallback.pending ||
+        !_codecOptionsReady ||
+        _viewer == null ||
+        _videoSize != null ||
+        (_phase != RemotePhase.connecting && _phase != RemotePhase.switching) ||
+        _hostReconnectTimer != null ||
+        _resumeRejoin ||
+        !widget.connection.enabled ||
+        _connectionCovered ||
+        !_appForeground ||
+        _inPip ||
+        _stats.codec != 'h265' ||
+        _stats.codecPreference != 'auto' ||
+        !_stats.canSelectCodec('h264') ||
+        _displays.busy ||
+        _qualityChange != null ||
+        _qualityRetry != null) {
+      return;
+    }
+    _setVideoCodec('h264');
+  }
+
   void _setVideoCodec(String preference, {String? feedbackColor}) {
     final viewer = _viewer;
     if (viewer == null || _stats.codecPending) return;
@@ -699,6 +739,8 @@ extension _SessionViewer on _PhoneSessionPageState {
       }
       return;
     }
+    // Never override a manual choice or repeat a failed automatic switch.
+    _h265Fallback = _H265Fallback.finished;
     _releaseAllInput();
     final id = _nextChangeId();
     _codecRequest = (id: id, color: color);
@@ -709,6 +751,7 @@ extension _SessionViewer on _PhoneSessionPageState {
   }
 
   void _applyVideoQuality() {
+    _tryH264Fallback();
     final viewer = _viewer;
     if (viewer == null ||
         !_qualityReady ||
@@ -754,6 +797,7 @@ extension _SessionViewer on _PhoneSessionPageState {
       () {
         if (!mounted || _qualityChange?.id != id) return;
         _qualityChange = null;
+        _tryH264Fallback();
         _showError(S.of(context).videoQualityTimeout);
       },
     );

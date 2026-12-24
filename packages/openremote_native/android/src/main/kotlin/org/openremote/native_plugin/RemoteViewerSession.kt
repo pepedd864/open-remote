@@ -106,6 +106,8 @@ internal class RemoteViewerSession(
     private var hdrCheck: Runnable? = null
     private val audio = RemoteAudioPlayer()
     private val decoder: RemoteVideoDecoder
+    // Main thread. An explicit codec choice or an opened decoder ends startup.
+    private var allowStartupFallback = true
     @Volatile private var smooth = false
     private var multiScreenEpoch = 0L // Main thread.
     private var decodeMultiScreenEpoch = 0L // Decoder thread.
@@ -333,9 +335,16 @@ internal class RemoteViewerSession(
                 if (trueColorTexture?.request == request) colorUnavailable(AndroidTrueColor.codec)
             } },
             onKeyframeNeeded = { send(mapOf("kind" to "request-keyframe")) },
-            onDecoderName = { name ->
-                mainHandler.post { emit(mapOf("kind" to "decoder", "decoder" to name)) }
-            },
+            onHevcUnavailable = { mainHandler.post {
+                if (allowStartupFallback) {
+                    allowStartupFallback = false
+                    emit(mapOf("kind" to "video-decoder-unavailable", "codec" to "h265"))
+                }
+            } },
+            onDecoderName = { name -> mainHandler.post {
+                allowStartupFallback = false
+                emit(mapOf("kind" to "decoder", "decoder" to name))
+            } },
         )
         val listener = object : OpenRemoteViewerCore.FrameListener {
             override fun onFrame(kind: Int, data: ByteArray?) {
@@ -975,6 +984,7 @@ internal class RemoteViewerSession(
 
     fun quality(value: Map<String, Any?>) {
         val kind = value["kind"] as? String ?: return
+        if (kind == "video-codec-set") allowStartupFallback = false
         if (kind in setOf("multiscreen-set", "quality-set", "video-format-set", "video-codec-set", "display-mode-set", "session-set", "cursor-stream",
                 "display-set", "display-add", "display-remove", "display-config", "display-primary", "display-confirm", "display-retry", "unlock-request",
                 "window-list-request", "window-open", "window-close", "window-resize", "window-focus", "window-keyframe", "window-main-pause")) {

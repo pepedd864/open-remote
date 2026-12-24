@@ -442,6 +442,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   late RemoteTarget? _remote = widget.remote;
   bool _showHDR = false;
   ({String id, String? color})? _codecRequest;
+  _H265Fallback _h265Fallback = _H265Fallback.idle;
+  bool _codecOptionsReady = false;
   bool? _trueColorHardware;
   final _colorFeedback = ValueNotifier<({String color, String message})?>(null);
   int? _colorTextureId;
@@ -621,6 +623,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
           case 'pictureInPictureChanged':
             setState(() => _inPip = call.arguments == true);
             _streamStalls.check();
+            _tryH264Fallback();
             _syncMobileInputState();
           case 'peripheralsChanged':
             if (call.arguments is Map) {
@@ -679,6 +682,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
       unawaited(_retryViewer());
     } else if (connection.enabled && !oldWidget.connection.enabled) {
       unawaited(_startViewer());
+    } else if (!_connectionCovered && oldWidget.connection.notice?.coversPicture == true) {
+      _tryH264Fallback();
     }
   }
 
@@ -1067,6 +1072,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
         _resumeRejoin = false;
         unawaited(_retryViewer());
       }
+      _tryH264Fallback();
       unawaited(_keyboardSettings.load());
       unawaited(_mobileInput.load());
       unawaited(_refreshMobileInputs());

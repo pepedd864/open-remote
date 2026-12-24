@@ -40,6 +40,7 @@ internal class RemoteVideoDecoder(
     private val onReceiveInterval: (Double) -> Unit = {},
     private val trueColorDecoders: List<String> = emptyList(),
     private val onTrueColorUnavailable: (String) -> Unit = {},
+    private val onHevcUnavailable: () -> Unit = {},
 ) {
     private var hdrRequest: String? = null
     private var hdrOutput: Surface? = null
@@ -89,6 +90,8 @@ internal class RemoteVideoDecoder(
     // it. Collecting output only when the next access unit arrives made a decoded
     @Volatile private var outputCodec: MediaCodec? = null
     private var reportedName = ""
+    // Remember rejected options across keyframes and decoder resets, per stream and MIME.
+    private val basicConfigMimes = mutableSetOf<String>()
     @Volatile private var surfaceReady = true
     private var ptsUs = 0L
     private val frameTimings = LinkedHashMap<Long, FrameLatencyAnchor>()
@@ -294,14 +297,18 @@ internal class RemoteVideoDecoder(
     }
 
     private fun configureLocked(): Boolean {
-        val spsBytes = sps ?: return false
-        val ppsBytes = pps ?: return false
-        val vpsBytes = if (hevc) (vps ?: return false) else null
         val mime = if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val format = basicVideoFormat(mime) ?: return false
+        return openDecoder(format, mime, if (hevc) "H.265" else "H.264")
+    }
+
+    private fun basicVideoFormat(mime: String): MediaFormat? {
+        val spsBytes = sps ?: return null
+        val ppsBytes = pps ?: return null
         val format = MediaFormat.createVideoFormat(mime, 1920, 1080)
         if (hevc) {
             val csd0 = ByteArrayOutputStream()
-            writeStartCode(csd0, vpsBytes!!)
+            writeStartCode(csd0, vps ?: return null)
             writeStartCode(csd0, spsBytes)
             writeStartCode(csd0, ppsBytes)
             format.setByteBuffer("csd-0", ByteBuffer.wrap(csd0.toByteArray()))
@@ -313,7 +320,19 @@ internal class RemoteVideoDecoder(
             format.setByteBuffer("csd-0", ByteBuffer.wrap(csd0.toByteArray()))
             format.setByteBuffer("csd-1", ByteBuffer.wrap(csd1.toByteArray()))
         }
-        return openDecoder(format, mime, if (hevc) "H.265" else "H.264")
+        return format
+    }
+
+    private fun applyDecoderHints(format: MediaFormat, mime: String, info: MediaCodecInfo?) {
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        // Some vendors reject configure() outright for an unsupported
+        // low-latency flag, even on Android 11+ with a hardware codec.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || info == null) return
+        val supported = runCatching {
+            info.getCapabilitiesForType(mime).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+        }.getOrDefault(false)
+        // strategy: D4
+        if (supported) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
     }
 
     private fun openDecoder(format: MediaFormat, mime: String, videoName: String): Boolean {
@@ -345,20 +364,28 @@ internal class RemoteVideoDecoder(
         }
         val surface = try { producer.surface } catch (_: Throwable) { return false }
         if (!surface.isValid) return false
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // strategy: D4
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-        }
-
         if (mime == MediaFormat.MIMETYPE_VIDEO_AV1) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
             for (name in av1HardwareDecoders()) {
                 val created = try { MediaCodec.createByCodecName(name) } catch (_: Throwable) { continue }
-                if (startDecoder(created, format, surface, videoName)) return true
+                // AV1 decoders are available on Android 10+, where formats can be copied.
+                val candidate = MediaFormat(format)
+                applyDecoderHints(candidate, mime, runCatching { created.codecInfo }.getOrNull())
+                if (startDecoder(created, candidate, surface, videoName)) return true
             }
             return false
         }
 
+        // Only a complete, ordinary HEVC stream with a usable output may
+        // request a codec switch. Creation can fail before configure() runs.
+        if (openStandardDecoder(format, mime, surface, videoName)) return true
+        if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC && surface.isValid) onHevcUnavailable()
+        return false
+    }
+
+    private fun openStandardDecoder(
+        format: MediaFormat, mime: String, surface: Surface, videoName: String,
+    ): Boolean {
         val created = try {
             val name = findPreferredDecoder(mime)
             if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(mime)
@@ -369,7 +396,21 @@ internal class RemoteVideoDecoder(
                 return false
             }
         }
-        return startDecoder(created, format, surface, videoName)
+        // Metadata is optional. If it cannot be read, start without hints.
+        val info = if (mime in basicConfigMimes) null else runCatching { created.codecInfo }.getOrNull()
+        if (info != null) applyDecoderHints(format, mime, info)
+        val retryName = runCatching {
+            info?.takeIf { isHardware(it) }?.name
+        }.getOrNull()
+        if (startDecoder(created, format, surface, videoName)) return true
+        if (retryName == null || !surface.isValid) return false
+
+        // A driver may reject optional latency hints. Recreate both the codec
+        // and its configuration buffers; never reuse a failed MediaCodec.
+        basicConfigMimes.add(mime)
+        val clean = basicVideoFormat(mime) ?: return false
+        val retry = try { MediaCodec.createByCodecName(retryName) } catch (_: Exception) { null }
+        return retry != null && startDecoder(retry, clean, surface, videoName)
     }
 
     private fun startDecoder(
@@ -383,26 +424,28 @@ internal class RemoteVideoDecoder(
             created.configure(format, surface, null, 0)
             created.start()
             codec = created
-            startOutputThread(created)
             if (request != null) check(installFrameListener(created, request))
             else if (onFirstSurfaceFrame != null) installFrameListener(created, null)
-            val hw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                created.codecInfo.isHardwareAccelerated
-            } else {
-                !created.name.startsWith("OMX.google.", ignoreCase = true)
-            }
+            val hw = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) created.codecInfo.isHardwareAccelerated
+                else !created.name.startsWith("OMX.google.", ignoreCase = true)
+            }.getOrNull()
             val label = buildString {
                 append(videoName)
                 append(" · MediaCodec")
-                append(if (hw) " (GPU)" else " (CPU)")
+                if (hw != null) append(if (hw) " (GPU)" else " (CPU)")
             }
+            startOutputThread(created)
             if (label != reportedName) {
-                reportedName = label
                 if (trueColorRequest == null) onDecoderName(label)
+                reportedName = label
             }
             true
         } catch (_: Throwable) {
-            try { created.release() } catch (_: Throwable) {}
+            // Once published, the output thread and frame callbacks must
+            // stop referencing this decoder before it is released.
+            if (codec === created) resetLocked()
+            else try { created.release() } catch (_: Throwable) {}
             false
         }
     }
@@ -559,6 +602,7 @@ internal class RemoteVideoDecoder(
             while (outputCodec === decoder) {
                 try {
                     val outIndex = decoder.dequeueOutputBuffer(info, 20_000L)
+                    if (outputCodec !== decoder) break
                     when {
                         outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> formatChanged(decoder)
                         outIndex >= 0 -> {
