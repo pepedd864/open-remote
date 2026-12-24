@@ -4,7 +4,7 @@
 # Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
 cmake_minimum_required(VERSION 3.16)
-project(openremote_linux_worker LANGUAGES CXX)
+project(openremote_linux_worker LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -82,3 +82,59 @@ if(OPENREMOTE_FFMPEG_SDK AND EXISTS "${OPENREMOTE_FFMPEG_SDK}/include/libavcodec
   target_include_directories(linux_worker_test PRIVATE "${OPENREMOTE_FFMPEG_SDK}/include")
 endif()
 add_test(NAME linux_worker_test COMMAND linux_worker_test)
+
+option(OPENREMOTE_WAYLAND "Enable Wayland screencopy and virtual input" ON)
+add_library(linux_desktop STATIC linux_desktop.cpp)
+target_compile_options(linux_desktop PRIVATE -Wall -Wextra)
+if(OPENREMOTE_WAYLAND)
+  pkg_check_modules(WAYLAND IMPORTED_TARGET wayland-client>=1.20 xkbcommon)
+  find_program(WAYLAND_SCANNER wayland-scanner)
+  if(WAYLAND_FOUND AND WAYLAND_SCANNER)
+    foreach(protocol wlr-screencopy wlr-virtual-pointer virtual-keyboard)
+      set(xml "${CMAKE_CURRENT_SOURCE_DIR}/protocols/${protocol}-unstable-v1.xml")
+      set(base "${CMAKE_CURRENT_BINARY_DIR}/${protocol}")
+      add_custom_command(OUTPUT "${base}.h" "${base}.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${xml}" "${base}.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${xml}" "${base}.c"
+        DEPENDS "${xml}" VERBATIM)
+      target_sources(linux_desktop PRIVATE "${base}.h" "${base}.c")
+    endforeach()
+    target_sources(linux_desktop PRIVATE linux_wayland.cpp)
+    target_include_directories(linux_desktop PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_compile_definitions(linux_desktop PRIVATE OPENREMOTE_WAYLAND=1)
+    target_link_libraries(linux_desktop PRIVATE PkgConfig::WAYLAND)
+  else()
+    message(WARNING "Wayland host disabled: install libwayland-dev, libwayland-bin and libxkbcommon-dev")
+  endif()
+endif()
+target_link_libraries(open-remote-linux-worker PRIVATE linux_desktop)
+target_link_libraries(linux_worker_test PRIVATE linux_desktop)
+
+option(OPENREMOTE_X265_444 "Allow local system x265 for manual HEVC 4:4:4" OFF)
+if(OPENREMOTE_X265_444)
+  find_path(X265_HEADERS x265.h REQUIRED)
+  foreach(target open-remote-linux-worker linux_worker_test)
+    target_compile_definitions(${target} PRIVATE OPENREMOTE_X265_444=1)
+    target_include_directories(${target} PRIVATE ${X265_HEADERS})
+  endforeach()
+endif()
+
+# Optional. A missing driver, GPU format or compositor capability uses SHM.
+option(OPENREMOTE_DMABUF "Enable Wayland DMA-BUF to VAAPI conversion" ON)
+if(OPENREMOTE_DMABUF AND OPENREMOTE_WAYLAND AND WAYLAND_FOUND AND WAYLAND_SCANNER AND OPENREMOTE_FFMPEG_SDK)
+  pkg_check_modules(GPU IMPORTED_TARGET gbm egl glesv2 libdrm)
+  find_path(VA_HEADERS va/va.h)
+  find_library(VA_LIB NAMES va libva.so.2)
+  find_file(DMABUF_XML linux-dmabuf-v1.xml PATH_SUFFIXES share/wayland-protocols/stable/linux-dmabuf)
+  if(GPU_FOUND AND VA_HEADERS AND VA_LIB AND DMABUF_XML)
+    add_custom_command(OUTPUT linux-dmabuf.h linux-dmabuf.c
+      COMMAND "${WAYLAND_SCANNER}" client-header "${DMABUF_XML}" linux-dmabuf.h
+      COMMAND "${WAYLAND_SCANNER}" private-code "${DMABUF_XML}" linux-dmabuf.c
+      DEPENDS "${DMABUF_XML}" VERBATIM)
+    target_sources(linux_desktop PRIVATE linux-dmabuf.h linux-dmabuf.c linux_dma.cpp)
+    target_include_directories(linux_desktop PRIVATE "${VA_HEADERS}")
+    target_compile_definitions(linux_desktop PUBLIC OPENREMOTE_DMABUF=1)
+    target_link_libraries(linux_desktop PUBLIC PkgConfig::GPU "${VA_LIB}")
+    message(STATUS "Wayland DMA-BUF / VAAPI enabled")
+  endif()
+endif()

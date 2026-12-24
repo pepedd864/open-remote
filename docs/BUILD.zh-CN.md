@@ -48,14 +48,33 @@ SDK 根目录应包含 `include/`、`licenses/` 和 `bin/`，其中 `bin/` 下�
 
 ## Linux x64
 
-请在 x86-64 Linux 上构建，被控端使用 X11。准备 Flutter Linux 工具链、C++20 编译器、CMake、Make、pkg-config、Python 3、dpkg、Git、curl、patch、tar 和 xz。在 Debian 或 Ubuntu 上，还需要 zlib、VA-API、DRM、GTK 3、epoxy、Opus、X11、Xext、Xdamage、Xrandr、Xtst 和 Xfixes 的开发包。NASM 和 patchelf 可选。
+请在 x86-64 Linux 上构建。准备 Flutter Linux 工具链、C++20 编译器、CMake、Make、pkg-config、Python 3、dpkg、Git、curl、patch、tar 和 xz。在 Debian 或 Ubuntu 上，还需要 zlib、VA-API、DRM、GTK 3、epoxy、Opus、X11、Xext、Xdamage、Xrandr、Xtst 和 Xfixes 的开发包。NASM 和 patchelf 可选。
+
+构建图形版前请安装 `libavahi-client-dev` 和 `libavahi-glib-dev`。图形客户端通过系统 Avahi 服务在 IPv4 局域网中发布和查找 `_openremote._tcp.local`。独立命令行被控端无需 Avahi。
+
+启动图形版后可用 `open-remote ctl status --json` 检查 `lan.discoveryFailed`。在未配对状态下切换局域网可见性，用 `avahi-browse -rt _openremote._tcp`（avahi-utils）核对本机服务是否随之出现和撤销。被控端会过滤本机地址，验证设备发现时请使用同一局域网的另一台设备。局域网内发现的同账号电脑会显示在配对页，并计入侧栏和 `lan.nearby` 的待配对数量。两端核对配对码并确认后，该设备从待配对列表移除。可在 `open-remote ctl devices --json` 中分别检查 `nearby` 与 `paired`。
 
 ```bash
 ./scripts/build-linux-ffmpeg.sh "$PWD/.build/linux-ffmpeg"
 FFMPEG_DIR="$PWD/.build/linux-ffmpeg/out" ./scripts/package-linux-app.sh
 ```
 
-第一条命令会在工作目录内生成 `out/{include,lib,licenses}` 和 `ffmpeg-linux-amd64.tar.gz`。也可以直接将 `FFMPEG_DIR` 指向预编译 SDK 的解压根目录。打包脚本会编译 Go 传输程序和 X11 被控进程，运行 CTest，并将共享库与应用一起打包到 `.build/linux-app-dist/`。只打包被控端时，使用相同环境变量运行 `scripts/package-linux-host.sh`。
+第一条命令会在工作目录内生成 `out/{include,lib,licenses}` 和 `ffmpeg-linux-amd64.tar.gz`。也可以直接将 `FFMPEG_DIR` 指向预编译 SDK 的解压根目录。打包脚本会编译 Go 传输程序和 Linux 被控进程，运行 CTest，并将共享库与应用一起打包到 `.build/linux-app-dist/`。只打包被控端时，使用相同环境变量运行 `scripts/package-linux-host.sh`。
+
+Wayland 被控端还需要 `libwayland-dev`（≥ 1.20）、`libwayland-bin` 和 `libxkbcommon-dev`。构建时缺少这些依赖会退回仅支持 X11 的版本，也可以显式指定 `-DOPENREMOTE_WAYLAND=OFF`。无需 Flutter 的命令行被控端可用下方的打包命令构建。安装命令行版后再运行探测命令。
+
+在已登录的图形会话中运行 `open-remote host probe`。Wayland 可用时，输出中的 `wayland` 为 true，且 `codecs` 非空。探测只检查协议、显示器和编码器，不截屏、不模拟输入。使用用户服务时，用户管理器需要拿到本次会话的 `WAYLAND_DISPLAY` 和 `XDG_RUNTIME_DIR`。
+
+Wayland 采集默认探测 DMA-BUF 构建依赖。Debian 可安装 `wayland-protocols`（需含 stable/linux-dmabuf）、`libgbm-dev`、`libegl-dev`、`libgles-dev`、`libdrm-dev` 和 `libva-dev`。需要 wlr-screencopy v3、可导入的线性缓冲区和 VAAPI。条件不满足时沿用共享内存。用 `-DOPENREMOTE_DMABUF=OFF` 禁用构建，或在启动客户端前设置 `OPENREMOTE_DMABUF=0` 做对照。实际使用情况看被控端日志中 `linux-video` 的 `dma` 帧数。
+
+图形版的 Go 助手、原生 worker 和 Flutter 界面需配套更新。自动模式协商 H.265 或 H.264。手动真彩 4:4:4 默认不编译。单独构建原生 worker 时，可安装 `libx265-dev` 并给 CMake 传入 `-DOPENREMOTE_X265_444=ON`。运行时需要与头文件 ABI 匹配的系统 x265，且对端必须支持相应 HEVC 档次。它使用 CPU，可能降低帧率。不要将 x265 编入项目的 LGPL FFmpeg SDK。
+
+此实现针对 niri 26.04，要求合成器提供 wl_output v4、wlr-screencopy、wlr-virtual-pointer v2 和 virtual-keyboard。它使用合成器直接开放的接口，不会弹出门户选屏窗口。请只向可信设备授权。仅观看时不启用虚拟输入。暂不支持只提供门户的桌面、旋转屏幕、Wayland 剪贴板同步或美式键盘布局以外的直接文本输入。断开选中的屏幕后不会自动共享其他屏幕。
+
+```bash
+FFMPEG_DIR="$PWD/.build/linux-ffmpeg/out" bash scripts/package-linux-host.sh
+open-remote host probe
+```
 
 分发包含 FFmpeg 的安装包前，请查阅[再分发检查清单](open-source-release.md)。
 

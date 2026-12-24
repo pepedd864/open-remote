@@ -12,6 +12,7 @@ local notices under About → Licenses and credits. The command
 | --- | --- | --- |
 | [Pion interceptor](https://github.com/pion/interceptor), The Pion community | Adapted feedback and NTP code in internal/agent/gcc and upstream interfaces | [MIT](internal/agent/gcc/LICENSE) |
 | [AirHand](https://github.com/sqlpxc/airhand), sqlpxc (2026) | macOS AWDL helper adapted in apps/openremote/macos/Runner/awdl_helper.c | [MIT](apps/openremote/assets/legal/AirHand.txt) |
+| [wlr-protocols](https://github.com/swaywm/wlr-protocols/tree/master/unstable) and [wlroots](https://github.com/swaywm/wlroots/blob/master/protocol/virtual-keyboard-unstable-v1.xml) | Wayland screencopy, virtual pointer and virtual keyboard XML for wayland-scanner | [MIT notices in XML](packages/openremote_native/linux/protocols) · [Linux notices](deploy/linux/THIRD_PARTY_LICENSES.txt) |
 | openuur, Jel1ySpot (2026) | Linux X11 capture, input, cursor, clipboard and session discovery patterns | [MIT](apps/openremote/assets/legal/openuur.txt) · [Linux notices](deploy/linux/THIRD_PARTY_LICENSES.txt) |
 | [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), Virtual Display (2024) | MttVDD 25.7.23, unmodified Windows driver, catalog and INF. [Provenance](packages/openremote_native/windows/vdd/README.md) | [MIT](packages/openremote_native/windows/vdd/LICENSE.txt) |
 | [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/icons/linux.svg) | Linux path in packages/openremote_ui/lib/src/components/linux_icon.dart | [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/). Marks may have separate owners. |
@@ -42,7 +43,17 @@ local notices under About → Licenses and credits. The command
 - [OpenH264](apps/openremote/assets/legal/OpenH264.txt), Cisco Systems, BSD-2-Clause.
   Linux builds v2.6.0 from source. Codec patent licensing is separate.
 - Linux also uses the system's X.Org libraries, zlib, libva, libdrm and, in the GUI,
-  libpulse. See the platform notices linked above.
+  libpulse and the [Avahi](https://avahi.org/) client and GLib libraries (LGPL-2.1-or-later) for LAN discovery. See the platform notices linked above.
+
+- Optional Linux GPU conversion uses the system's [Mesa GBM](https://www.mesa3d.org/),
+  [EGL and GLES](https://gitlab.freedesktop.org/glvnd/libglvnd),
+  [libva](https://github.com/intel/libva) and the linux-dmabuf protocol from
+  [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols)
+  (MIT-style notices supplied by the respective projects).
+- The optional Linux HEVC 4:4:4 build loads the system
+  [x265](https://bitbucket.org/multicoreware/x265_git/) library (GPL-2.0-or-later).
+  It is disabled by default and is separate from the LGPL FFmpeg SDK.
+  No x265 source or binaries are bundled.
 
 ## Separately licensed integrations
 
