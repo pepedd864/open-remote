@@ -383,6 +383,7 @@ extension _SessionActions on _PhoneSessionPageState {
   }
 
   void _resetPicture() {
+    _endPointerDrag();
     _zoomIndicatorTimer?.cancel();
     _setState(() {
       _zoom = 1;

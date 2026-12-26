@@ -393,6 +393,15 @@ class _OperationsSheet extends StatelessWidget {
     final canChangeMode = canManageDisplays &&
         (currentDisplay?.virtual == true || !stats.usesColorStream);
     final inputs = session._mobileInputs.value;
+    final devices = session._peripherals.value;
+    final mouse = session._immersiveMouse;
+    // Some platforms confirm capture without listing a named mouse.
+    final canToggleLock = mouse.canToggle && (mouse.shortcutPaused || mouse.isEffectivelyLocked);
+    final mouseStatus = mouse.shortcutPaused
+        ? s.immersiveMousePaused
+        : mouse.isEffectivelyLocked
+        ? s.immersiveMouseLocked
+        : s.immersiveMouseNotLocked;
     final latency = stats.rtt == null ? '—' : '${stats.rtt} ms';
     String size(Size? value) => value == null
         ? '—'
@@ -1356,7 +1365,7 @@ class _OperationsSheet extends StatelessWidget {
           destination(
             _SessionPanel.peripheralsMouse,
             Icons.mouse_outlined,
-            value: session._peripherals.value.primaryMouseName ?? s.noneConnected,
+            value: devices.primaryMouseName ?? (canToggleLock ? mouseStatus : s.noneConnected),
           ),
           destination(
             _SessionPanel.peripheralsGamepad,
@@ -1384,6 +1393,7 @@ class _OperationsSheet extends StatelessWidget {
             icon: Icons.mic_none_outlined,
             detail: session._micInstalling
                 ? s.micInstallOnHost(
+                    downloading: session._micDownloading,
                     windows: session._remote?.platform == 'windows',
                     linux: session._remote?.platform == 'linux',
                   )
@@ -1547,37 +1557,19 @@ class _OperationsSheet extends StatelessWidget {
       ],
       _SessionPanel.peripheralsMouse => [
         group([
-          if (session._peripherals.value.hasMouse) ...[
-            for (final mouse in session._peripherals.value.mice)
+          if (devices.hasMouse || canToggleLock) ...[
+            for (final name in devices.hasMouse ? devices.mice.map((m) => m.name) : [s.mouse])
               row(
-                mouse.name,
+                name,
                 icon: Icons.mouse_outlined,
-                text: session._mobileInput.immersiveMouse
-                    ? (session._immersiveMouse.shortcutPaused
-                          ? s.immersiveMousePaused
-                          : session._immersiveMouse.isEffectivelyLocked
-                          ? s.immersiveMouseLocked
-                          : s.immersiveMouseNotLocked)
-                    : null,
+                text: session._mobileInput.immersiveMouse ? mouseStatus : null,
               ),
-            if (session._immersiveMouse.canToggle &&
-                (session._immersiveMouse.shortcutPaused ||
-                    session._immersiveMouse.isEffectivelyLocked))
+            if (canToggleLock)
               row(
-                session._immersiveMouse.shortcutPaused
-                    ? s.immersiveMouseResumeAction
-                    : s.immersiveMousePauseAction,
-                icon: session._immersiveMouse.shortcutPaused
-                    ? Icons.lock_outline_rounded
-                    : Icons.lock_open_rounded,
+                mouse.shortcutPaused ? s.immersiveMouseResumeAction : s.immersiveMousePauseAction,
+                icon: mouse.shortcutPaused ? Icons.lock_outline_rounded : Icons.lock_open_rounded,
                 isAction: true,
-                onTap: () {
-                  if (session._immersiveMouse.shortcutPaused) {
-                    session._resumePointerCapture();
-                  } else {
-                    session._unlockPointerCapture();
-                  }
-                },
+                onTap: session._togglePointerCapture,
               ),
           ] else
             Padding(

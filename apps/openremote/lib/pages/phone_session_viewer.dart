@@ -490,7 +490,12 @@ extension _SessionViewer on _PhoneSessionPageState {
         _setState(() => _micAvailable = true);
         _m.update(() {});
       case 'microphone-setup':
-        if (_micChanging) _m.update(() => _micInstalling = true);
+        if (_micChanging) {
+          _m.update(() {
+            _micInstalling = true;
+            _micDownloading = e['stage'] == 'download';
+          });
+        }
       case 'microphone-state':
       case 'microphone-error':
         final enabled = e['enabled'] == true;

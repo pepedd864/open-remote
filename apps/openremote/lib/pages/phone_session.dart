@@ -40,6 +40,7 @@ import '../ctl/session_control.dart';
 import 'session/assist_code_prompt.dart';
 import 'session/app_launcher.dart';
 import 'session/network_overlay.dart';
+import 'session/stats_contrast.dart';
 import 'session/remote_stats_tracker.dart';
 import 'session/session_hint.dart';
 import 'session/session_protocol.dart';
@@ -240,6 +241,8 @@ class PhoneSessionPage extends StatefulWidget {
 class _PhoneSessionPageState extends State<PhoneSessionPage>
     with WidgetsBindingObserver
     implements CtlScreen {
+  final _statsPicture = GlobalKey();
+
   // `open-remote ctl` (Android test builds serve it; see ctl_server_io.dart).
   @override
   ORRemoteViewer? get viewer => _viewer;
@@ -397,6 +400,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     if (_hasShownPicture && value != RemotePhase.streaming) _skipEntrance = true;
     if (value != RemotePhase.switching) _releasePicture();
     _phaseValue.value = value;
+    _syncKeepScreenAwake();
   }
 
   RetainedPicture? _held;
@@ -474,7 +478,10 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   );
   bool _mouseSeenByPointer = false;
   int _capturedButtons = 0;
-  bool _resumeLockHintDismissed = false;
+  // Retain the last announcement across temporary releases for menus and
+  // backgrounding. Actual capture state belongs to _immersiveMouse.
+  bool _lastAnnouncedLock = false;
+  Timer? _mouseLockHintTimer;
   bool _bottomSheetOpen = false;
   bool _modalOpen = false;
   bool _appForeground = true;
@@ -505,6 +512,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   bool _micOn = false;
   bool _micChanging = false;
   bool _micInstalling = false;
+  bool _micDownloading = false;
   Object? _micRequest;
   bool _inPip = false;
 
@@ -532,7 +540,9 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
           (_m.toolbarVisibility == 'mapping' && !_vkVisible));
 
   // Viewport pinch-zoom & pan state.
+  static const _zoomedThreshold = 1.02;
   double _zoom = 1.0;
+  bool get _isZoomed => _zoom > _zoomedThreshold;
   bool _showZoomIndicator = false;
   Timer? _zoomIndicatorTimer;
   Offset _pan = Offset.zero;
@@ -628,6 +638,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     unawaited(_refreshMobileInputs());
     _panel.addListener(_syncGamepad);
     if (_isMobileOS) unawaited(_gamepad.start());
+    _syncKeepScreenAwake();
     unawaited(_loadScreenRefreshRate());
     _displays.send = (command) {
       if (displayMutationKinds.contains(command['kind'])) {
@@ -653,20 +664,14 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
             setState(() => _inPip = inPip);
             _streamStalls.check();
             _syncMobileInputState();
+            _syncKeepScreenAwake();
           case 'peripheralsChanged':
             if (call.arguments is Map) {
               _applyPeripheralsMap(call.arguments as Map<Object?, Object?>);
             }
           case 'pointerCaptureChanged':
-            final captured = call.arguments == true;
             _relativeMoveAccumulator.reset();
-            if (!captured) {
-              _releaseCapturedButtons();
-            } else if (!_mouseSeenByPointer) {
-              _mouseSeenByPointer = true;
-              _syncMobileInputState();
-            }
-            _immersiveMouse.update(platformCaptured: captured);
+            _onPointerCaptureChanged(call.arguments == true);
           case 'capturedPointer':
             _onCapturedPointer(call.arguments);
           case 'accessibilityKey':
@@ -885,6 +890,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   }
 
   void _onImmersiveMouseChanged() {
+    if (!_immersiveMouse.canToggle && !_inPip) _lastAnnouncedLock = false;
     final forces = _immersiveMouse.forcesLocalCursor;
     if (forces != _lastForcesLocalCursor) {
       _lastForcesLocalCursor = forces;
@@ -908,12 +914,35 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     if (mounted) setState(() {});
     _syncMobileInputState();
     if (raw['pointerCaptured'] case final bool captured) {
-      if (!captured) {
-        _relativeMoveAccumulator.reset();
-        _releaseCapturedButtons();
-      }
-      _immersiveMouse.update(platformCaptured: captured);
+      if (!captured) _relativeMoveAccumulator.reset();
+      _onPointerCaptureChanged(captured);
     }
+  }
+
+  void _onPointerCaptureChanged(bool captured) {
+    if (!captured) {
+      _releaseCapturedButtons();
+    } else if (!_mouseSeenByPointer) {
+      _mouseSeenByPointer = true;
+      _syncMobileInputState();
+    }
+    final wasCaptured = _immersiveMouse.platformCaptured;
+    _immersiveMouse.update(platformCaptured: captured);
+    // Ignore temporary releases for panels/backgrounding and the initial
+    // "not captured" snapshot while awaiting the OS's reply.
+    if (_immersiveMouse.shouldCapture && (captured || wasCaptured)) {
+      _showMouseLockHint(captured);
+    }
+  }
+
+  void _showMouseLockHint(bool locked) {
+    if (_lastAnnouncedLock == locked) return;
+    _lastAnnouncedLock = locked;
+    _mouseLockHintTimer?.cancel();
+    _mouseLockHintTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _mouseLockHintTimer = null);
+    });
+    setState(() {});
   }
 
   void _syncMobileInputState() {
@@ -1005,7 +1034,9 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
       if (mounted) _syncMobileInputState();
     });
   }
+
   void _applyPointerCapture(bool want) {
+    _mouseLockHintTimer?.cancel();
     _relativeMoveAccumulator.reset();
     if (!want) _releaseCapturedButtons();
     if (!_isMobileOS) return;
@@ -1092,6 +1123,21 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   }
 
   bool? _immersive;
+  bool _keepScreenAwake = false;
+
+  void _syncKeepScreenAwake({bool forceOff = false}) {
+    if (!_isMobileOS) return;
+    final want = !forceOff &&
+        _appForeground &&
+        !_inPip &&
+        _phase != RemotePhase.ended &&
+        _phase != RemotePhase.failed;
+    if (_keepScreenAwake == want) return;
+    _keepScreenAwake = want;
+    unawaited(
+      _sessionWindow.invokeMethod<void>('keepSessionAwake', want).catchError((_) {}),
+    );
+  }
 
   Future<void> _setStatusBar({required bool hidden}) async {
     if (!_isMobileOS) return;
@@ -1129,6 +1175,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _streamStalls.check();
     _appForeground = state == AppLifecycleState.resumed;
     _syncMobileInputState();
+    _syncKeepScreenAwake();
     if (state != AppLifecycleState.resumed) {
       _releaseAllInput();
       if (state == AppLifecycleState.paused && (_micOn || _micChanging)) {
@@ -1168,6 +1215,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _gamepad.dispose();
     _restoreOrientation();
     _setImmersive(false);
+    _syncKeepScreenAwake(forceOff: true);
     unawaited(_setStatusBar(hidden: false));
     _awdlNotice.close();
     _dismissHint?.call();

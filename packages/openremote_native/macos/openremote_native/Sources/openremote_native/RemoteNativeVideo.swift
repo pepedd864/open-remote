@@ -362,6 +362,13 @@ final class RemoteNativeVideo {
     self.cache = cache
   }
 
+  /// Skip a sample if the presenter is busy. Never wait for video on the UI thread.
+  var statsFrame: Frame? {
+    guard lock.try() else { return nil }
+    defer { lock.unlock() }
+    return latest
+  }
+
   func configure(_ layer: CAMetalLayer, hdr: Bool) {
     layer.device = device
     layer.pixelFormat = hdr ? .rgba16Float : .bgra8Unorm

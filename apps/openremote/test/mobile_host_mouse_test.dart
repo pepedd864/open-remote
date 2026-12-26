@@ -18,6 +18,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _sessionChannel = MethodChannel('openremote/session_window');
 const _remoteChannel = MethodChannel('openremote_native/remote');
+const _captureHint = ValueKey('pointer-capture-hint');
 
 const _windowsHost = RemoteTarget(
   server: 'https://remote.example.com',
@@ -43,13 +44,17 @@ class _SessionHarness {
   final List<Map<Object?, Object?>> quality;
   final List<bool> captureCalls;
 
-  Future<void> nativeSessionEvent(String method, Object? args) async {
+  Future<void> nativeSessionEvent(
+    String method,
+    Object? args, {
+    Duration elapsed = const Duration(milliseconds: 16),
+  }) async {
     await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
       _sessionChannel.name,
       const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)),
       (_) {},
     );
-    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(elapsed);
   }
 
   Future<void> viewerEvent(Map<String, Object?> event) async {
@@ -61,6 +66,31 @@ class _SessionHarness {
       (_) {},
     );
     await tester.pump();
+  }
+
+  Future<void> toggleOperations() async {
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ORSessionDock),
+        matching: find.byIcon(AppIcons.tune),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openMousePanel() async {
+    await toggleOperations();
+    final controls = find.byKey(const ValueKey('session-panel-controls'));
+    final peripherals = find.descendant(of: controls, matching: find.text('Peripherals'));
+    await tester.scrollUntilVisible(
+      peripherals.hitTestable(),
+      140,
+      scrollable: find.descendant(of: controls, matching: find.byType(Scrollable)).first,
+    );
+    await tester.tap(peripherals);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mouse'));
+    await tester.pumpAndSettle();
   }
 
   Rect get pictureRect => tester.getRect(find.byType(Texture));
@@ -489,17 +519,11 @@ void main() {
             findsNothing,
           );
           expect(h.captureCalls, contains(true));
-          // Before OS confirms lock, unlock chip must NOT appear.
-          expect(
-            find.byKey(const ValueKey('pointer-capture-unlock-chip')),
-            findsNothing,
-          );
+          // Only an OS confirmation may announce a locked mouse.
+          expect(find.byKey(_captureHint), findsNothing);
 
           await h.nativeSessionEvent('pointerCaptureChanged', true);
-          expect(
-            find.byKey(const ValueKey('pointer-capture-unlock-chip')),
-            findsOneWidget,
-          );
+          expect(find.byKey(_captureHint), findsOneWidget);
 
           h.inputs.clear();
           final width = h.pictureRect.width;
@@ -603,61 +627,63 @@ void main() {
       );
 
       testWidgets(
-        'on-screen unlock chip, Ctrl+Alt+Enter, panel overlay, background, view-only, and disconnect release & restore capture cleanly',
+        'transient pointer hints, manual release, overlays, background and disconnect',
         (tester) async {
-          // Use phone dimensions so _lockPortraitOnExit is true (verifies chip
-          // is also visible on phones without an external keyboard).
           final h = await _pumpMobileSession(
             tester,
             platform: platform,
             touchMode: false,
             drawCursorLocally: false,
-            immersiveMouse: true,
             viewportSize: const Size(852, 393),
             capabilities: const {
               'mouse': 'Bluetooth Mouse',
-              'mice': [
-                {'id': 'mouse-1', 'name': 'Bluetooth Mouse'},
-              ],
               'pointerCaptured': false,
             },
           );
-          await h.nativeSessionEvent('pointerCaptureChanged', true);
-
-          // 1. Visible unlock chip on screen (phone without keyboard).
-          final unlockChip = find.byKey(
-            const ValueKey('pointer-capture-unlock-chip'),
-          );
-          expect(unlockChip, findsOneWidget);
-          expect(find.textContaining('Tap to unlock'), findsOneWidget);
-
-          // Hold a button while captured, then tap the unlock chip -> releases
-          // button/input and requests setPointerCapture(false).
-          await h.nativeSessionEvent('capturedPointer', {
-            'button': 0,
-            'down': true,
-          });
-          h.inputs.clear();
+          final hint = find.byKey(_captureHint);
+          expect(hint, findsNothing);
+          await h.nativeSessionEvent('pointerCaptureChanged', true, elapsed: Duration.zero);
+          expect(find.text('Mouse locked'), findsOneWidget);
+          expect(hint.hitTestable(), findsNothing);
+          expect(tester.getSize(hint).height, lessThanOrEqualTo(30));
           h.captureCalls.clear();
-          await tester.tap(unlockChip);
-          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 1));
+          // Duplicate acknowledgments must not restart the two-second timer.
+          await h.nativeSessionEvent('pointerCaptureChanged', true, elapsed: Duration.zero);
+          await tester.pump(const Duration(milliseconds: 999));
+          expect(hint, findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(hint, findsNothing);
+          expect(h.captureCalls, isEmpty);
+
+          // A mouse without a keyboard can still be unlocked from Operations.
+          h.inputs.clear();
+          await h.nativeSessionEvent('capturedPointer', {'button': 0, 'down': true});
+          expect(h.ofKind('click').single['down'], isTrue);
+          h.inputs.clear();
+          await h.openMousePanel();
           expect(h.captureCalls, contains(false));
           expect(h.ofKind('release'), isNotEmpty);
-          expect(
-            find.byKey(const ValueKey('pointer-capture-resume-chip')),
-            findsOneWidget,
-          );
-
-          // Tapping resume chip re-requests capture.
-          h.captureCalls.clear();
-          await tester.tap(
-            find.byKey(const ValueKey('pointer-capture-resume-chip')),
-          );
+          await tester.tap(find.text('Unlock mouse'));
           await tester.pumpAndSettle();
-          expect(h.captureCalls, contains(true));
-          await h.nativeSessionEvent('pointerCaptureChanged', true);
+          expect(find.text('Mouse unlocked'), findsOneWidget);
+          expect(find.text('Resume mouse lock'), findsOneWidget);
+          h.captureCalls.clear();
+          await h.toggleOperations();
+          await tester.pump(const Duration(seconds: 2));
+          expect(hint, findsNothing);
+          expect(h.captureCalls, isNot(contains(true)));
 
-          // 2. Ctrl+Alt+Enter toggles capture off and back on.
+          await h.openMousePanel();
+          await tester.tap(find.text('Resume mouse lock'));
+          await tester.pumpAndSettle();
+          await h.toggleOperations();
+          expect(h.captureCalls, contains(true));
+          expect(hint, findsNothing);
+          await h.nativeSessionEvent('pointerCaptureChanged', true);
+          expect(find.text('Mouse locked'), findsOneWidget);
+
+          // Ctrl+Alt+Enter toggles capture off and back on.
           h.captureCalls.clear();
           h.inputs.clear();
           await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -669,6 +695,9 @@ void main() {
           await tester.pumpAndSettle();
           expect(h.captureCalls, contains(false));
           expect(h.ofKind('release'), isNotEmpty);
+          expect(find.text('Mouse unlocked'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 2));
+          expect(hint, findsNothing);
 
           h.captureCalls.clear();
           await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -681,30 +710,19 @@ void main() {
           expect(h.captureCalls, contains(true));
           await h.nativeSessionEvent('pointerCaptureChanged', true);
 
-          // 3. Opening Operations panel releases capture; closing restores it.
+          // Opening Operations panel releases capture; closing restores it.
           h.captureCalls.clear();
-          await tester.tap(
-            find.descendant(
-              of: find.byType(ORSessionDock),
-              matching: find.byIcon(AppIcons.tune),
-            ),
-          );
-          await tester.pumpAndSettle();
+          await h.toggleOperations();
           expect(h.captureCalls, contains(false));
 
           // Close panel via dock tune button -> capture restored.
           h.captureCalls.clear();
-          await tester.tap(
-            find.descendant(
-              of: find.byType(ORSessionDock),
-              matching: find.byIcon(AppIcons.tune),
-            ),
-          );
-          await tester.pumpAndSettle();
+          await h.toggleOperations();
           expect(h.captureCalls, contains(true));
           await h.nativeSessionEvent('pointerCaptureChanged', true);
+          expect(hint, findsNothing);
 
-          // 4. App background releases capture & input; resume restores capture.
+          // App background releases capture & input; resume restores capture.
           h.captureCalls.clear();
           h.inputs.clear();
           for (final state in const [
@@ -729,50 +747,27 @@ void main() {
           }
           expect(h.captureCalls, contains(true));
           await h.nativeSessionEvent('pointerCaptureChanged', true);
+          expect(hint, findsNothing);
 
-          // 5. Switching to view-only mode releases capture.
-          await tester.tap(
-            find.descendant(
-              of: find.byType(ORSessionDock),
-              matching: find.byIcon(AppIcons.tune),
-            ),
-          );
-          await tester.pumpAndSettle();
+          // Switching to view-only mode releases capture.
+          await h.toggleOperations();
           h.captureCalls.clear();
           await tester.tap(find.text('View only'));
           await tester.pumpAndSettle();
           // Closing panel while in view-only must NOT re-capture.
-          await tester.tap(
-            find.descendant(
-              of: find.byType(ORSessionDock),
-              matching: find.byIcon(AppIcons.tune),
-            ),
-          );
-          await tester.pumpAndSettle();
+          await h.toggleOperations();
           expect(h.captureCalls, isNot(contains(true)));
 
           // Leaving view-only restores capture.
-          await tester.tap(
-            find.descendant(
-              of: find.byType(ORSessionDock),
-              matching: find.byIcon(AppIcons.tune),
-            ),
-          );
-          await tester.pumpAndSettle();
+          await h.toggleOperations();
           await tester.tap(find.text('View only'));
           await tester.pumpAndSettle();
           h.captureCalls.clear();
-          await tester.tap(
-            find.descendant(
-              of: find.byType(ORSessionDock),
-              matching: find.byIcon(AppIcons.tune),
-            ),
-          );
-          await tester.pumpAndSettle();
+          await h.toggleOperations();
           expect(h.captureCalls, contains(true));
           await h.nativeSessionEvent('pointerCaptureChanged', true);
 
-          // 6. Session disconnect releases capture.
+          // Session disconnect releases capture.
           h.captureCalls.clear();
           h.inputs.clear();
           await h.viewerEvent({'kind': 'ended'});
@@ -785,6 +780,32 @@ void main() {
       );
     });
   }
+
+  testWidgets('an unnamed mouse still has a release action after the tablet hint expires', (tester) async {
+    final h = await _pumpMobileSession(
+      tester,
+      platform: TargetPlatform.android,
+      touchMode: false,
+      drawCursorLocally: false,
+      capabilities: const {'keyboard': 'Physical keyboard'},
+    );
+    await h.nativeSessionEvent('pointerCaptureChanged', true);
+    expect(find.text('Mouse locked'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await h.nativeSessionEvent('peripheralsChanged', {
+      'keyboard': 'Physical keyboard',
+      'pointerCaptured': true,
+    });
+    expect(find.byKey(_captureHint), findsNothing);
+    expect(find.textContaining('Physical keyboard'), findsNothing);
+    await h.openMousePanel();
+    expect(find.byKey(const ValueKey('peripherals-mouse-empty')), findsNothing);
+    expect(find.text('Unlock mouse'), findsOneWidget);
+    await tester.tap(find.text('Unlock mouse'));
+    await tester.pumpAndSettle();
+    expect(find.text('Resume mouse lock'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'iOS: unconfirmed pointer lock never shows locked status and keeps uncaptured mouse working',
@@ -808,10 +829,7 @@ void main() {
       // Flutter requested capture, but iOS did NOT confirm pointer lock
       // (e.g. Split View / iPhone where UIPointerLockState.isLocked == false).
       expect(h.captureCalls, contains(true));
-      expect(
-        find.byKey(const ValueKey('pointer-capture-unlock-chip')),
-        findsNothing,
-      );
+      expect(find.byKey(_captureHint), findsNothing);
 
       // Uncaptured hover still works because platformCaptured is truthfully false.
       h.inputs.clear();
@@ -826,71 +844,18 @@ void main() {
       expect(h.ofKind('move'), isNotEmpty);
       await mouse.removePointer();
 
-      // Open Operations -> Peripherals -> Mouse: must show "Not locked", NOT "Locked to screen".
-      await tester.tap(
-        find.descendant(
-          of: find.byType(ORSessionDock),
-          matching: find.byIcon(AppIcons.tune),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final controls = find.byKey(const ValueKey('session-panel-controls'));
-      final peripherals = find.descendant(
-        of: controls,
-        matching: find.text('Peripherals'),
-      );
-      await tester.scrollUntilVisible(
-        peripherals.hitTestable(),
-        140,
-        scrollable: find
-            .descendant(of: controls, matching: find.byType(Scrollable))
-            .first,
-      );
-      await tester.tap(peripherals);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Mouse'));
-      await tester.pumpAndSettle();
-
+      await h.openMousePanel();
       expect(find.text('Magic Mouse'), findsOneWidget);
       expect(find.text('Not locked'), findsOneWidget);
       expect(find.text('Locked to screen'), findsNothing);
       expect(find.text('Unlock mouse'), findsNothing);
 
       // Close Operations panel, then simulate iOS actually granting pointer lock.
-      await tester.tap(
-        find.descendant(
-          of: find.byType(ORSessionDock),
-          matching: find.byIcon(AppIcons.tune),
-        ),
-      );
-      await tester.pumpAndSettle();
+      await h.toggleOperations();
       await h.nativeSessionEvent('pointerCaptureChanged', true);
-      expect(
-        find.byKey(const ValueKey('pointer-capture-unlock-chip')),
-        findsOneWidget,
-      );
+      expect(find.byKey(_captureHint), findsOneWidget);
 
-      // Re-open Operations -> Peripherals -> Mouse: now accurately reports "Locked to screen"
-      // and provides an explicit "Unlock mouse" action.
-      await tester.tap(
-        find.descendant(
-          of: find.byType(ORSessionDock),
-          matching: find.byIcon(AppIcons.tune),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        peripherals.hitTestable(),
-        140,
-        scrollable: find
-            .descendant(of: controls, matching: find.byType(Scrollable))
-            .first,
-      );
-      await tester.tap(peripherals);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Mouse'));
-      await tester.pumpAndSettle();
-
+      await h.openMousePanel();
       expect(find.text('Locked to screen'), findsOneWidget);
       expect(find.text('Unlock mouse'), findsOneWidget);
 

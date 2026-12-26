@@ -223,6 +223,44 @@ void main() {
     });
   });
 
+  testWidgets('Mac pointer prompts keep the default keys on one line and custom key names intact', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 420);
+    addTearDown(tester.view.reset);
+    const card = ValueKey('lock-card');
+
+    Future<void> show(PointerLockNotice notice, String shortcut, {double scale = 1}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ORTheme.build(brightness: Brightness.dark),
+          locale: const Locale('zh'),
+          supportedLocales: const [Locale('zh')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+            child: Stack(
+              children: [PointerLockBanner(cardKey: card, notice: notice, shortcut: shortcut)],
+            ),
+          ),
+        ),
+      );
+    }
+
+    for (final notice in PointerLockNotice.values) {
+      await show(notice, '⌃⌥↩');
+      expect(tester.getSize(find.byKey(card)).height, lessThanOrEqualTo(36));
+      expect(tester.getCenter(find.text('⌃')).dx, lessThan(tester.getCenter(find.text('⌥')).dx));
+      expect(tester.getCenter(find.text('⌥')).dx, lessThan(tester.getCenter(find.text('↩')).dx));
+    }
+    await show(PointerLockNotice.locked, '⇧⌘F12', scale: 2);
+    expect(find.text('⇧'), findsOneWidget);
+    expect(find.text('⌘'), findsOneWidget);
+    expect(find.text('F12'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   group('RemoteScreen PC host mouse', () {
     for (final (platform, expectedShortcut) in const [
       (TargetPlatform.macOS, '⌃⌥↩'),
@@ -263,7 +301,14 @@ void main() {
         expect(lock.locked, isTrue);
         expect(inputs, isEmpty);
         expect(find.byType(PointerLockBanner), findsOneWidget);
-        expect(find.textContaining(expectedShortcut), findsOneWidget);
+        if (platform == TargetPlatform.macOS) {
+          expect(find.text(expectedShortcut), findsNothing);
+          for (final cap in ['⌃', '⌥', '↩']) {
+            expect(find.text(cap), findsOneWidget);
+          }
+        } else {
+          expect(find.textContaining(expectedShortcut), findsOneWidget);
+        }
 
         // Moving while locked does NOT emit absolute moves; native deltas emit move-relative.
         await mouse.moveTo(const Offset(999, 300));
@@ -292,7 +337,7 @@ void main() {
         await _pressLockShortcut(tester);
         expect(lock.locked, isFalse);
         expect(inputs.where((e) => e['key'] == 'Enter'), isEmpty);
-        expect(find.textContaining('鼠标已解锁'), findsOneWidget);
+        expect(find.textContaining('已解锁，点击画面或按'), findsOneWidget);
 
         // Subsequent hovers must NOT auto-recapture.
         await mouse.moveTo(const Offset(420, 310));
@@ -515,10 +560,8 @@ void main() {
   });
 
   group('SessionViewportCanvas detached windows', () {
-    testWidgets('locks on click, sends move-relative & atPointer clicks, and releases on shortcut/overlay', (
-      tester,
-    ) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    Future<void> checkDetached(WidgetTester tester, TargetPlatform platform) async {
+      debugDefaultTargetPlatformOverride = platform;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       tester.view.physicalSize = const Size(900, 600);
       tester.view.devicePixelRatio = 1;
@@ -530,13 +573,14 @@ void main() {
       final sent = <Map<String, Object?>>[];
       var blocked = false;
       late StateSetter rebuild;
-      final shared = SessionSharedState(
+      final mac = platform == TargetPlatform.macOS;
+      var shared = SessionSharedState(
         isLive: true,
         canControl: true,
         viewOnly: false,
         localCursor: false,
         remotePlatform: 'windows',
-        pointerLockShortcut: 'Ctrl+Alt+Enter',
+        pointerLockShortcut: mac ? '⌃⌥↩' : 'Ctrl+Alt+Enter',
       );
       final viewport = const WindowViewportState(
         viewportId: 'display:1',
@@ -581,6 +625,18 @@ void main() {
       expect(lock.locked, isTrue);
       expect(sent, isEmpty);
 
+      if (mac) {
+        expect(find.text('↩'), findsOneWidget);
+        rebuild(() => shared = shared.copyWith(pointerLockShortcut: '⇧⌘F12'));
+        await tester.pump();
+        expect(find.text('F12'), findsOneWidget);
+        expect(find.text('↩'), findsNothing);
+        rebuild(() => shared = shared.copyWith(pointerLockShortcut: '⌃⌥↩'));
+        await tester.pump();
+      } else {
+        expect(find.textContaining('Ctrl+Alt+Enter'), findsOneWidget);
+      }
+
       // Relative deltas pass through viewportInput without targetDisplay/multiScreenEpoch.
       await lock.emit({'kind': 'delta', 'dx': 88, 'dy': -24});
       expect(sent, [
@@ -611,6 +667,13 @@ void main() {
       expect(lock.locked, isFalse);
 
       await _unmount(tester);
-    });
+    }
+
+    for (final platform in [TargetPlatform.windows, TargetPlatform.macOS]) {
+      testWidgets(
+        '${platform.name}: capture, shortcut display, relative input and release',
+        (tester) => checkDetached(tester, platform),
+      );
+    }
   });
 }

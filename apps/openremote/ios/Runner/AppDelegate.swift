@@ -26,7 +26,24 @@ import UniformTypeIdentifiers
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  private var idleTimerBeforeSecondDisplay: Bool?
+  private var awakeReasons = Set<String>()
+  private var idleTimerBeforeAwake: Bool?
+
+  private func setAwakeReason(_ reason: String, keep: Bool) {
+    if keep {
+      if awakeReasons.isEmpty {
+        idleTimerBeforeAwake = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+      }
+      awakeReasons.insert(reason)
+    } else {
+      awakeReasons.remove(reason)
+      if awakeReasons.isEmpty, let previous = idleTimerBeforeAwake {
+        UIApplication.shared.isIdleTimerDisabled = previous
+        idleTimerBeforeAwake = nil
+      }
+    }
+  }
   private var sessionChannel: FlutterMethodChannel?
   private var gamepads: Gamepads?
   private var pointerCaptureDesired = false
@@ -44,17 +61,10 @@ import UniformTypeIdentifiers
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
       case "keepSecondDisplayAwake":
-        if let self {
-          if call.arguments as? Bool == true {
-            if self.idleTimerBeforeSecondDisplay == nil {
-              self.idleTimerBeforeSecondDisplay = UIApplication.shared.isIdleTimerDisabled
-              UIApplication.shared.isIdleTimerDisabled = true
-            }
-          } else if let previous = self.idleTimerBeforeSecondDisplay {
-            UIApplication.shared.isIdleTimerDisabled = previous
-            self.idleTimerBeforeSecondDisplay = nil
-          }
-        }
+        self?.setAwakeReason("secondDisplay", keep: call.arguments as? Bool == true)
+        result(nil)
+      case "keepSessionAwake":
+        self?.setAwakeReason("session", keep: call.arguments as? Bool == true)
         result(nil)
       case "capabilities":
         result(self?.capabilitiesPayload() ?? ["pip": AVPictureInPictureController.isPictureInPictureSupported()])

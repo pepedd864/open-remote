@@ -419,27 +419,12 @@ extension _SessionInput on _PhoneSessionPageState {
     _sendButton(0, down: false);
   }
 
-  void _setPointerCapturePaused(bool paused, {bool showToast = true}) {
+  void _togglePointerCapture() {
     _releaseAllInput();
-    final active = _immersiveMouse.setShortcutPaused(paused);
-    if (active == null) return;
-    if (!active) {
-      _setState(() => _resumeLockHintDismissed = false);
-    }
-    if (showToast && mounted) {
-      final s = S.of(context);
-      _showHint(
-        active ? s.immersiveMouseOnToast : s.immersiveMouseOffToast,
-      );
+    if (_immersiveMouse.toggleByShortcut() == false) {
+      _showMouseLockHint(false);
     }
   }
-
-  void _unlockPointerCapture() => _setPointerCapturePaused(true);
-
-  void _resumePointerCapture() => _setPointerCapturePaused(false);
-
-  void _togglePointerCapture() =>
-      _setPointerCapturePaused(!_immersiveMouse.shortcutPaused);
 
   KeyEventResult _onHardwareKey(FocusNode _, KeyEvent event) {
     if (!_live ||
@@ -819,9 +804,11 @@ extension _SessionInput on _PhoneSessionPageState {
         _relativeMoveAccumulator.reset();
         _endPointerDrag();
       },
-      child: holdDrag
-          ? RawGestureDetector(
-              gestures: {
+      // Keep RawGestureDetector mounted so toggling holdDrag across the zoom
+      // threshold never reparents the child ScaleGestureRecognizer mid-pinch.
+      child: RawGestureDetector(
+        gestures: holdDrag
+            ? {
                 LongPressGestureRecognizer:
                     GestureRecognizerFactoryWithHandlers<
                       LongPressGestureRecognizer
@@ -834,27 +821,49 @@ extension _SessionInput on _PhoneSessionPageState {
                           PointerDeviceKind.touch,
                           PointerDeviceKind.stylus,
                         }
-                        ..onLongPressStart = (_) {
-                          if (!_canControl || _stageHadMultiplePointers) return;
+                        ..onLongPressStart = (details) {
+                          if (!_canControl ||
+                              _nativeTouchActive ||
+                              _stageHadMultiplePointers) {
+                            return;
+                          }
+                          _twoFingerTap.reset();
                           _relativeMoveAccumulator.reset();
                           _pointerDragging = true;
                           _pointerDragOffset = Offset.zero;
+                          if (_m.touchMode) {
+                            final p = _stageToRemote(
+                              details.localPosition,
+                              screen,
+                            );
+                            _m.cursor = p;
+                            _sendMove(p);
+                          }
                           _sendButton(0, down: true);
                           unawaited(HapticFeedback.selectionClick());
                         }
                         ..onLongPressMoveUpdate = (details) {
                           if (!_pointerDragging) return;
-                          final delta =
-                              details.offsetFromOrigin - _pointerDragOffset;
-                          _pointerDragOffset = details.offsetFromOrigin;
-                          moveCursor(delta);
+                          if (_m.touchMode) {
+                            final p = _stageToRemote(
+                              details.localPosition,
+                              screen,
+                            );
+                            _m.cursor = p;
+                            _sendMove(p);
+                          } else {
+                            final delta =
+                                details.offsetFromOrigin - _pointerDragOffset;
+                            _pointerDragOffset = details.offsetFromOrigin;
+                            moveCursor(delta);
+                          }
                         }
                         ..onLongPressEnd = (_) => _endPointerDrag(),
                     ),
-              },
-              child: child,
-            )
-          : child,
+              }
+            : const {},
+        child: child,
+      ),
     );
   }
 }

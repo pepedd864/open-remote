@@ -5,9 +5,12 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_native/openremote_native.dart';
+import 'package:openremote_ui/openremote_ui.dart';
 
+import '../../strings.dart';
 import 'session_hint.dart';
 
 /// Why pointer capture was acquired or released.
@@ -224,38 +227,131 @@ class PointerLockSession {
   }
 }
 
+enum PointerLockNotice { ready, locked, unlocked }
+
 /// Top-of-viewport transient pill shown briefly when pointer lock changes.
 class PointerLockBanner extends StatelessWidget {
   const PointerLockBanner({
     super.key,
-    required this.text,
+    required this.notice,
+    required this.shortcut,
     this.cardKey,
-    this.locked = true,
   });
 
-  final String text;
+  final PointerLockNotice notice;
+  final String shortcut;
   final Key? cardKey;
-  final bool locked;
 
   @override
   Widget build(BuildContext context) {
+    final s = S.of(context);
+    final mac = defaultTargetPlatform == TargetPlatform.macOS;
+    final (before, after) = switch (notice) {
+      PointerLockNotice.ready => (s.clickOrPress, s.lockPointer),
+      PointerLockNotice.locked => (mac ? s.mouseLocked : s.pressToRelease, s.releasePointer),
+      PointerLockNotice.unlocked => (s.clickOrPressAfterUnlock, s.relockPointer),
+    };
+    final icon = Icon(
+      notice == PointerLockNotice.locked ? Icons.mouse_outlined : Icons.lock_open_rounded,
+      size: 16,
+      color: Colors.white,
+    );
     return Positioned(
-      left: 12,
-      right: 12,
+      left: 8,
+      right: 8,
       top: 14,
       child: IgnorePointer(
         child: Center(
           child: Semantics(
             liveRegion: true,
-            child: SessionHintCard(
-              key: cardKey,
-              leading: Icon(
-                locked ? Icons.mouse_outlined : Icons.lock_open_rounded,
-                size: 16,
-                color: Colors.white,
-              ),
-              text: text,
+            child: mac
+                ? _macCard(context, icon, before, after)
+                : SessionHintCard(
+                    key: cardKey,
+                    leading: icon,
+                    text: '$before $shortcut $after',
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // The detached window also receives a display label over IPC. Only split
+  // modifier symbols, so a custom key like F12 or Space stays on a single cap.
+  static final _macKeys = RegExp(r'[⌃⌥⇧⌘]|[^⌃⌥⇧⌘]+');
+
+  Widget _macCard(BuildContext context, Widget icon, String before, String after) {
+    final text = context.or.text.body.copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w500,
+      color: Colors.white,
+      decoration: TextDecoration.none,
+    );
+    return SessionCardSurface(
+      key: cardKey,
+      maxWidth: 340,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          icon,
+          const SizedBox(width: 6),
+          Flexible(
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 4,
+              children: [
+                Text(before, style: text),
+                Padding(
+                  padding: const EdgeInsets.only(left: 9, right: 7),
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 3,
+                    runSpacing: 3,
+                    children: [
+                      for (final match in _macKeys.allMatches(shortcut))
+                        _keyCap(match[0]!, text),
+                    ],
+                  ),
+                ),
+                Text(after, style: text),
+              ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _keyCap(String label, TextStyle text) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 23, minHeight: 22),
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      decoration: BoxDecoration(
+        color: const Color(0x18FFFFFF),
+        border: Border.all(color: const Color(0x55FFFFFF), width: .6),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Center(
+        widthFactor: 1,
+        heightFactor: 1,
+        child: Text(
+          label,
+          semanticsLabel: switch (label) {
+            '⌃' => 'Control',
+            '⌥' => 'Option',
+            '⇧' => 'Shift',
+            '⌘' => 'Command',
+            '↩' => 'Return',
+            _ => null,
+          },
+          style: text.copyWith(
+            // Apple Symbols draws Return much smaller than the modifiers.
+            fontFamily: label == '↩' ? 'Lucida Grande' : null,
+            fontSize: 15,
+            height: 1.08,
           ),
         ),
       ),

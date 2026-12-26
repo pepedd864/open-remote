@@ -49,7 +49,25 @@ class MainActivity : FlutterActivity() {
     // mode: the first edge swipe only reveals the bars, so a stray swipe while
     // controlling the computer does not leave the app.
     private var sessionImmersive = false
-    private var keepScreenOnBeforeDisplay: Boolean? = null
+    private val awakeReasons = mutableSetOf<String>()
+    private var keepScreenOnBeforeAwake: Boolean? = null
+
+    private fun setAwakeReason(reason: String, keep: Boolean) {
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (keep) {
+            if (awakeReasons.isEmpty()) {
+                keepScreenOnBeforeAwake = window.attributes.flags and flag != 0
+                window.addFlags(flag)
+            }
+            awakeReasons.add(reason)
+        } else {
+            awakeReasons.remove(reason)
+            if (awakeReasons.isEmpty()) {
+                if (keepScreenOnBeforeAwake == false) window.clearFlags(flag)
+                keepScreenOnBeforeAwake = null
+            }
+        }
+    }
     private lateinit var sessionChannel: MethodChannel
     private lateinit var downloads: Downloads
     private var importResult: MethodChannel.Result? = null
@@ -153,14 +171,11 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "keepSecondDisplayAwake" -> {
-                    val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                    if (call.arguments == true && keepScreenOnBeforeDisplay == null) {
-                        keepScreenOnBeforeDisplay = window.attributes.flags and flag != 0
-                        window.addFlags(flag)
-                    } else if (call.arguments != true) {
-                        if (keepScreenOnBeforeDisplay == false) window.clearFlags(flag)
-                        keepScreenOnBeforeDisplay = null
-                    }
+                    setAwakeReason("secondDisplay", call.arguments == true)
+                    result.success(null)
+                }
+                "keepSessionAwake" -> {
+                    setAwakeReason("session", call.arguments == true)
                     result.success(null)
                 }
                 "hideStatusBar" -> {

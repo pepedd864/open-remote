@@ -16,10 +16,10 @@ import 'package:openremote_ui/openremote_ui.dart';
 import '../../keyboard.dart';
 import '../../native_touch.dart';
 import '../../remote_keys.dart';
-import '../../strings.dart';
 import 'pointer_lock_session.dart';
 import 'session_ipc_protocol.dart';
 import 'session_hint.dart';
+import 'stats_contrast.dart';
 
 const _viewportMouseButtons = [
   (kPrimaryButton, 0),
@@ -98,8 +98,7 @@ class SessionViewportCanvasState extends State<SessionViewportCanvas>
     onTransition: _onPointerLockTransition,
   );
   Timer? _pointerLockNoticeTimer;
-  String? _pointerLockNotice;
-  bool _pointerLockNoticeLocked = false;
+  PointerLockNotice? _pointerLockNotice;
   bool _routeCurrent = true;
   int _buttons = 0;
   late final NativeTouchController _nativeTouch = NativeTouchController(
@@ -172,12 +171,9 @@ class SessionViewportCanvasState extends State<SessionViewportCanvas>
     return combo.caps(mac: mac).join(mac ? '' : '+');
   }
 
-  void _showPointerLockNotice(String text, {required bool locked}) {
+  void _showPointerLockNotice(PointerLockNotice notice) {
     _pointerLockNoticeTimer?.cancel();
-    setState(() {
-      _pointerLockNotice = text;
-      _pointerLockNoticeLocked = locked;
-    });
+    setState(() => _pointerLockNotice = notice);
     _pointerLockNoticeTimer = Timer(const Duration(milliseconds: 2600), () {
       if (mounted) setState(() => _pointerLockNotice = null);
     });
@@ -213,17 +209,11 @@ class SessionViewportCanvasState extends State<SessionViewportCanvas>
   void _onPointerLockTransition(bool locked, PointerLockReason reason) {
     if (!mounted) return;
     if (locked) {
-      _showPointerLockNotice(
-        S.of(context).pointerLockedHint(_pointerLockShortcutLabel()),
-        locked: true,
-      );
+      _showPointerLockNotice(PointerLockNotice.locked);
     } else {
       _releasePointerButtons();
       if (reason == PointerLockReason.manual) {
-        _showPointerLockNotice(
-          S.of(context).pointerUnlockedHint(_pointerLockShortcutLabel()),
-          locked: false,
-        );
+        _showPointerLockNotice(PointerLockNotice.unlocked);
       } else {
         _clearPointerLockNotice();
       }
@@ -321,10 +311,7 @@ class SessionViewportCanvasState extends State<SessionViewportCanvas>
       } else {
         _pointerLock.clearManualUnlock();
         if (_canLockPointer) {
-          _showPointerLockNotice(
-            S.of(context).remoteMouseReadyHint(_pointerLockShortcutLabel()),
-            locked: false,
-          );
+          _showPointerLockNotice(PointerLockNotice.ready);
         }
       }
     }
@@ -689,12 +676,15 @@ class SessionViewportCanvasState extends State<SessionViewportCanvas>
       );
     }
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
-      return AppKitView(
-        key: ValueKey(token),
-        viewType: 'openremote_native/native-video',
-        creationParams: <String, Object>{'streamToken': token},
-        creationParamsCodec: const StandardMessageCodec(),
-        hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+      return StatsNativeVideo(
+        id: token,
+        child: AppKitView(
+          key: ValueKey(token),
+          viewType: 'openremote_native/native-video',
+          creationParams: <String, Object>{'streamToken': token},
+          creationParamsCodec: const StandardMessageCodec(),
+          hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+        ),
       );
     }
     return const ColoredBox(color: Colors.black);
@@ -780,9 +770,9 @@ class SessionViewportCanvasState extends State<SessionViewportCanvas>
                       ),
                     if (_pointerLockNotice case final notice?)
                       PointerLockBanner(
-                        text: notice,
+                        notice: notice,
+                        shortcut: _pointerLockShortcutLabel(),
                         cardKey: widget.pointerLockBannerKey,
-                        locked: _pointerLockNoticeLocked,
                       ),
                     ?overlay,
                   ],

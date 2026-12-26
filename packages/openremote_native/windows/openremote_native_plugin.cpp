@@ -1249,7 +1249,7 @@ void OpenRemoteNativePlugin::HandleMethodCall(
     return;
   }
 
-  if (method == "pickDirectory") {
+  if (method == "pickDirectory" || method == "pickCablePackage") {
     std::wstring title;
     std::wstring initial;
     if (const auto* args = std::get_if<flutter::EncodableMap>(call.arguments())) {
@@ -1270,7 +1270,13 @@ void OpenRemoteNativePlugin::HandleMethodCall(
     }
     DWORD options = 0;
     dialog->GetOptions(&options);
-    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    const bool package = method == "pickCablePackage";
+    dialog->SetOptions(options | (package ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) |
+                       FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    if (package) {
+      const COMDLG_FILTERSPEC filter{L"VB-CABLE (*.zip)", L"*.zip"};
+      dialog->SetFileTypes(1, &filter);
+    }
     if (!title.empty()) dialog->SetTitle(title.c_str());
     if (!initial.empty()) {
       ComPtr<IShellItem> folder;

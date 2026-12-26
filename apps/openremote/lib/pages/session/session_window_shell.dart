@@ -26,6 +26,7 @@ import 'session_multiscreen.dart';
 import 'session_security.dart';
 import 'session_toolbar.dart';
 import 'session_unlock.dart';
+import 'stats_contrast.dart';
 
 typedef SessionVideoBuilder = Widget? Function(
   BuildContext context,
@@ -122,6 +123,7 @@ class SessionWindowShellState extends State<SessionWindowShell> {
   late bool _menuMounted = widget.initialMenuOpen;
   Offset? _ball;
   final _selectedDisplayTab = GlobalKey();
+  final _statsPicture = GlobalKey();
   String? _scrolledDisplay;
 
   late final ValueNotifier<RemoteStats> _viewportStatsNotifier = ValueNotifier(
@@ -337,24 +339,33 @@ class SessionWindowShellState extends State<SessionWindowShell> {
       child: Stack(
         children: [
           Positioned.fill(
-            top: showTitleBar && nativeBackdrop ? 46 : 0,
-            child: GestureDetector(
-              onTap: () => closeMenu(),
-              child: shared.isLive
-                  ? const ColoredBox(color: Colors.black)
-                  : ORWallpaper(
-                      seed: widget.seed,
-                      image: widget.wallpaper == null
-                          ? null
-                          : MemoryImage(widget.wallpaper!),
+            child: StatsPicture(
+              key: _statsPicture,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    top: showTitleBar && nativeBackdrop ? 46 : 0,
+                    child: GestureDetector(
+                      onTap: () => closeMenu(),
+                      child: shared.isLive
+                          ? const ColoredBox(color: Colors.black)
+                          : ORWallpaper(
+                              seed: widget.seed,
+                              image: widget.wallpaper == null
+                                  ? null
+                                  : MemoryImage(widget.wallpaper!),
+                            ),
                     ),
+                  ),
+                  if (video != null)
+                    Positioned.fill(
+                      top: showTitleBar ? 46 : 0,
+                      child: ColoredBox(color: Colors.black, child: video),
+                    ),
+                ],
+              ),
             ),
           ),
-          if (video != null)
-            Positioned.fill(
-              top: showTitleBar ? 46 : 0,
-              child: ColoredBox(color: Colors.black, child: video),
-            ),
           if (showTitleBar)
             Positioned(
               left: 0,
@@ -468,12 +479,14 @@ class SessionWindowShellState extends State<SessionWindowShell> {
                       key: widget.hdrNetworkOverlayKey,
                       valueListenable: _viewportStatsNotifier,
                       builder: (context, st, _) => SessionNetworkOverlay(
+                        picture: _statsPicture,
                         stats: st,
                         showAutoQuality: true,
                       ),
                     )
                   : SessionNetworkOverlay(
                       key: widget.hdrNetworkOverlayKey,
+                      picture: _statsPicture,
                       stats: sessionNetworkPreviewStats.copyWith(since: shared.since),
                       showAutoQuality: true,
                     ),

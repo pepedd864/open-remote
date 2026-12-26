@@ -13,6 +13,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <cfgmgr32.h>
+#include <cfg.h>
+#pragma comment(lib, "cfgmgr32.lib")
 
 #include "remote_service.h"
 
@@ -28,7 +31,7 @@ namespace openremote_native {
 namespace virtual_display {
 
 // OpenRemote's own device is installed (see internal/winsvc/vdd_windows.go).
-inline bool Installed() {
+inline bool Recorded() {
   wchar_t value[128] = {};
   DWORD size = sizeof(value);
   if (::RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\OpenRemote\\VirtualDisplay", L"Instance", RRF_RT_REG_SZ, nullptr,
@@ -36,6 +39,49 @@ inline bool Installed() {
     return false;
   }
   return _wcsicmp(value, L"ROOT\\OPENREMOTEVIRTUALDISPLAY\\0000") == 0;
+}
+
+inline bool SettingsPathReady() {
+  wchar_t value[1024] = {}, base[1024] = {};
+  DWORD bytes = sizeof(value);
+  const DWORD count = ::GetEnvironmentVariableW(L"ProgramData", base, 1024);
+  if (count >= 1024 ||
+      ::RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\MikeTheTech\\VirtualDisplayDriver", L"VDDPATH",
+                     RRF_RT_REG_SZ, nullptr, value, &bytes) != ERROR_SUCCESS) return false;
+  std::wstring expected(count ? base : L"C:\\ProgramData");
+  expected += L"\\OpenRemote\\VirtualDisplay";
+  std::wstring actual(value);
+  std::replace(actual.begin(), actual.end(), L'/', L'\\');
+  while (!actual.empty() && actual.back() == L'\\') actual.pop_back();
+  return _wcsicmp(expected.c_str(), actual.c_str()) == 0;
+}
+
+// Mirror winsvc.displayHealth for frequent status queries. The full preflight
+// (foreign adapters, package hashes, architecture) runs once per checklist.
+inline bool Installed() {
+  if (!Recorded() || !SettingsPathReady()) return false;
+  HKEY pending = nullptr;
+  if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\OpenRemote\\VDDPendingRestart", 0, KEY_READ,
+                       &pending) == ERROR_SUCCESS) {
+    ::RegCloseKey(pending);
+    return false;
+  }
+  wchar_t id[] = L"ROOT\\OPENREMOTEVIRTUALDISPLAY\\0000";
+  DEVINST node = 0;
+  ULONG status = 0, problem = 0;
+  if (::CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
+      ::CM_Get_DevNode_Status(&status, &problem, node, 0) != CR_SUCCESS ||
+      ((status & DN_HAS_PROBLEM) ? problem != CM_PROB_DISABLED : !(status & DN_STARTED))) return false;
+  wchar_t driver[256] = {}, ids[512] = {};
+  ULONG size = sizeof(driver);
+  if (::CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_DRIVER, nullptr, driver, &size, 0) != CR_SUCCESS ||
+      !driver[0]) return false;
+  size = sizeof(ids) - sizeof(wchar_t);
+  if (::CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_HARDWAREID, nullptr, ids, &size, 0) != CR_SUCCESS) return false;
+  for (auto ptr = ids; ptr < ids + sizeof(ids) / sizeof(*ids) && *ptr; ptr += wcslen(ptr) + 1) {
+    if (!_wcsicmp(ptr, L"Root\\MttVDD") || !_wcsicmp(ptr, L"MttVDD")) return true;
+  }
+  return false;
 }
 
 inline bool ValidSize(int width, int height) {
@@ -64,9 +110,14 @@ inline bool Request(bool on, int width, int height, std::string* error, int coun
     }
     request += "]";
   }
-  const auto reply = service_pipe::Call(request + "}", nullptr, !on);
+  service_pipe::Issue issue = service_pipe::Issue::Absent;
+  const auto reply = service_pipe::Call(request + "}", nullptr, !on, {}, &issue);
   if (reply.empty()) {
-    if (error) *error = "display request not confirmed";
+    if (error) {
+      if (issue == service_pipe::Issue::DisplayNotReady) *error = "Recheck the virtual display driver on the Windows host";
+      else if (issue == service_pipe::Issue::DisplayChange) *error = "Windows could not switch the virtual display. Check the driver on the host";
+      else *error = "Check the Windows system helper and reconnect";
+    }
     return false;
   }
   return true;
@@ -196,7 +247,8 @@ inline bool AnyPhysicalScreen() { return PreferredPhysicalScreen().has_value(); 
 bool SaveDesktop();
 bool RecoverDesktop(const std::function<bool()>& close_managed);
 int Capacity();
-std::optional<Screen> OpenScreen(int width, int height, bool provision_headless = false);
+std::optional<Screen> OpenScreen(int width, int height, bool provision_headless = false,
+                                 std::string* error = nullptr);
 bool CloseScreen(const std::wstring& device);
 std::optional<Screen> OpenSecondScreen(int width, int height, bool* provisioned);
 bool PlaceSecondScreenOnRight(const std::wstring& device);
@@ -209,7 +261,8 @@ bool SetSize(const std::wstring& device, int width, int height, int refresh_mill
 // display, which causes a 15 s PnP veto and loses DXGI).
 std::optional<Screen> AddScreenWithMode(int width, int height, int scale, bool provision_headless,
                                         std::wstring* next_device = nullptr,
-                                        const std::function<void()>& before_reload = {});
+                                        const std::function<void()>& before_reload = {},
+                                        std::string* error = nullptr);
 bool ConfigureScreen(const Screen& screen, int width, int height, int refresh_millihz, int scale,
                      std::wstring* next_device, const std::function<void()>& before_reload = {});
 

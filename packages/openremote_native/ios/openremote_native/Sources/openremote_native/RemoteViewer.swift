@@ -607,8 +607,13 @@ final class RemoteViewerSession {
     case "microphone-setup", "microphone-ready", "microphone-error":
       guard let epoch = (event["epoch"] as? NSNumber)?.uint32Value, epoch == micEpoch else { return }
       if kind == "microphone-setup", micTimeout != nil {
-        waitForMicrophone(epoch, seconds: 125, error: "virtual-device-install-cancelled")
-        emit(["kind": "microphone-setup"])
+        let stage = event["stage"] as? String ?? ""
+        switch stage {
+        case "download": waitForMicrophone(epoch, seconds: 215, error: "mic-download-timeout")
+        case "install": waitForMicrophone(epoch, seconds: 180, error: "mic-setup-timeout")
+        default: waitForMicrophone(epoch, seconds: 125, error: "virtual-device-install-cancelled")
+        }
+        emit(["kind": "microphone-setup", "stage": stage])
       } else if kind == "microphone-ready" {
         guard micTimeout != nil else { return }
         micTimeout?.cancel()

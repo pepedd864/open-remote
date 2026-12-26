@@ -264,13 +264,13 @@ bool SetPrimary(const std::wstring& device) {
   return false;
 }
 
-std::optional<Screen> OpenScreen(int width, int height, bool provision_headless) {
+std::optional<Screen> OpenScreen(int width, int height, bool provision_headless, std::string* error) {
   if (!Installed() || !ValidSize(width, height)) return std::nullopt;
   auto available = Available();
   const bool provision = available.empty();
   if (provision) {
     const auto started = ::GetTickCount64();
-    if (!Request(true, width, height, nullptr, 4)) return std::nullopt;
+    if (!Request(true, width, height, error, 4)) return std::nullopt;
     const auto enabled = ::GetTickCount64();
     IdleDisplayOutputs idle_outputs;
     int last_owned_active = -1;
@@ -526,7 +526,8 @@ ManagedSpec SnapshotSpec(const Screen& screen) {
 // every spec in [specs]. Returns the reopened target screen at [target_index].
 std::optional<Screen> ReloadManagedScreens(const std::vector<ManagedSpec>& specs, size_t target_index,
                                            bool provision_headless,
-                                           const std::function<void()>& before_reload = {}) {
+                                           const std::function<void()>& before_reload = {},
+                                           std::string* error = nullptr) {
   // Never disable the sole headless MttVDD display during an active session:
   // Windows PnP vetoes removal of the last active display for ~15 s and breaks DXGI.
   if (provision_headless || !AnyPhysicalScreen()) return std::nullopt;
@@ -543,7 +544,7 @@ std::optional<Screen> ReloadManagedScreens(const std::vector<ManagedSpec>& specs
   if (before_reload) before_reload();
   bool disabled = false;
   for (int pass = 0; pass < 2 && !disabled; ++pass) {
-    if (!Request(false, 0, 0, nullptr)) return std::nullopt;
+    if (!Request(false, 0, 0, error)) return std::nullopt;
     for (int attempt = 0; attempt < 25; ++attempt) {
       if (Available(true).empty()) {
         disabled = true;
@@ -555,7 +556,7 @@ std::optional<Screen> ReloadManagedScreens(const std::vector<ManagedSpec>& specs
   if (!disabled || !Available(true).empty()) return std::nullopt;
 
   const int count = (specs.size() == 1 && provision_headless) ? 1 : 4;
-  if (!Request(true, target.width, target.height, nullptr, count, extra_modes)) return std::nullopt;
+  if (!Request(true, target.width, target.height, error, count, extra_modes)) return std::nullopt;
 
   // Wait for the driver's outputs to appear and for DWM to finish auto-attaching
   // headless displays before mutating display paths.
@@ -643,12 +644,18 @@ std::optional<Screen> ReloadManagedScreens(const std::vector<ManagedSpec>& specs
 
 std::optional<Screen> AddScreenWithMode(int width, int height, int scale, bool provision_headless,
                                         std::wstring* next_device,
-                                        const std::function<void()>& before_reload) {
+                                        const std::function<void()>& before_reload,
+                                        std::string* error) {
   if (!Installed() || !ValidSize(width, height)) return std::nullopt;
   // Snapshot existing managed screens first in case a physical-monitor host
   // needs to reload MttVDD to register an uncommon custom resolution.
   const auto existing = ManagedScreens();
-  auto output = OpenScreen(width, height, provision_headless);
+  std::string failure;
+  auto output = OpenScreen(width, height, provision_headless, &failure);
+  if (!failure.empty()) {
+    if (error) *error = failure;
+    return std::nullopt;
+  }
   if (output && SetSize(output->device, width, height)) {
     if (scale > 0) SetScaleBestEffort(output->device, scale);
     auto refreshed = FindScreen(output->device);
@@ -674,7 +681,7 @@ std::optional<Screen> AddScreenWithMode(int width, int height, int scale, bool p
   added.scale = scale;
   added.primary = false;
   specs.push_back(added);
-  auto reloaded = ReloadManagedScreens(specs, specs.size() - 1, false, before_reload);
+  auto reloaded = ReloadManagedScreens(specs, specs.size() - 1, false, before_reload, error);
   if (reloaded) {
     if (next_device) *next_device = reloaded->device;
     or_log::Observe(or_log::Change::Created, width, height);

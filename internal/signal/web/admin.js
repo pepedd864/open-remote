@@ -505,6 +505,20 @@ function stat(label, value, small = false) {
   return el("div", {class: "stat"}, el("div", {class: "label"}, label), el("div", {class: small ? "value small" : "value"}, value));
 }
 
+function onlineUsersStat(count) {
+  return el("button", {
+    type: "button", class: "stat", id: "online-users",
+    title: "同一账号有多台设备在线时只计一次。点击查看在线账号",
+    onclick: () => {
+      const form = $("#account-filter");
+      form.elements.q.value = "";
+      form.elements.status.value = "online";
+      accountOffset = 0;
+      show("accounts");
+    }
+  }, el("span", {class: "label"}, "在线用户数"), el("span", {class: "value"}, count ?? "—"));
+}
+
 const smtpNames = {smtp: "已配置", log: "未配置（验证码写入日志）", none: "未配置"};
 
 function safeHttpsUrl(raw) {
@@ -996,20 +1010,26 @@ const loaders = {
       : (data.relayPolicyMode && data.relayPolicyMode !== "auto"
         ? (relayModeNames[data.relayPolicyMode] || "已配置")
         : "已配置");
+    const usersFocused = document.activeElement?.id === "online-users";
+    const users = onlineUsersStat(data.onlineUsers);
     $("#stats").replaceChildren(
       stat("账号数", `${data.accounts} / ${data.accountLimit}`),
       stat("长连接", `${data.connections} / ${data.connectionLimit}`),
+      users,
       stat("在线设备", data.onlineDevices),
       stat("进行中会话", data.activeSessions),
       stat("直连会话", paths.direct ?? "—"),
       stat("中继会话", paths.relay ?? "—"),
-      stat("中继入口带宽", quantity(paths.ingressBps, "bps"), true),
-      stat("中继出口带宽", quantity(paths.egressBps, "bps"), true),
-      stat("今日中继流量", quantity(paths.todayBytes, "B"), true),
-      stat("运行时长", formatDuration(data.uptime), true),
-      stat("TURN 中继", turnStatus, true),
-      stat("邮件（SMTP）", smtpNames[data.smtp] || data.smtp, true)
+      el("div", {class: "service-stats"},
+        stat("中继入口带宽", quantity(paths.ingressBps, "bps"), true),
+        stat("中继出口带宽", quantity(paths.egressBps, "bps"), true),
+        stat("今日中继流量", quantity(paths.todayBytes, "B"), true),
+        stat("运行时长", formatDuration(data.uptime), true),
+        stat("TURN 中继", turnStatus, true),
+        stat("邮件（SMTP）", smtpNames[data.smtp] || data.smtp, true)
+      )
     );
+    if (usersFocused) users.focus({preventScroll: true});
     renderServerUpdateBanner(data.serverUpdate);
     renderClientVersions(data.clientVersions, data.serverVersion, data.serverUpdate);
   },

@@ -72,12 +72,9 @@ extension _RemoteScreenInput on RemoteScreenState {
     }
   }
 
-  void _showPointerLockNotice(String text, {required bool locked}) {
+  void _showPointerLockNotice(PointerLockNotice notice) {
     _pointerLockNoticeTimer?.cancel();
-    _setState(() {
-      _pointerLockNotice = text;
-      _pointerLockNoticeLocked = locked;
-    });
+    _setState(() => _pointerLockNotice = notice);
     _pointerLockNoticeTimer = Timer(const Duration(milliseconds: 2600), () {
       if (mounted) _setState(() => _pointerLockNotice = null);
     });
@@ -99,10 +96,7 @@ extension _RemoteScreenInput on RemoteScreenState {
     } else {
       _pointerLock.clearManualUnlock();
       if (_canLockPointer) {
-        _showPointerLockNotice(
-          S.of(context).remoteMouseReadyHint(_pointerLockShortcutLabel()),
-          locked: false,
-        );
+        _showPointerLockNotice(PointerLockNotice.ready);
       }
     }
   }
@@ -123,17 +117,11 @@ extension _RemoteScreenInput on RemoteScreenState {
   void _onPointerLockTransition(bool locked, PointerLockReason reason) {
     if (!mounted) return;
     if (locked) {
-      _showPointerLockNotice(
-        S.of(context).pointerLockedHint(_pointerLockShortcutLabel()),
-        locked: true,
-      );
+      _showPointerLockNotice(PointerLockNotice.locked);
     } else {
       _releasePointerButtons();
       if (reason == PointerLockReason.manual) {
-        _showPointerLockNotice(
-          S.of(context).pointerUnlockedHint(_pointerLockShortcutLabel()),
-          locked: false,
-        );
+        _showPointerLockNotice(PointerLockNotice.unlocked);
       } else {
         _clearPointerLockNotice();
       }

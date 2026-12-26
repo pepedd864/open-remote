@@ -218,6 +218,10 @@ final class RemoteChannel {
     case "viewerMute":
       viewers[id]?.setMuted(args["muted"] as? Bool == true)
       result(nil)
+    case "viewerRegionLuma":
+      let video = viewers[id]?.texture.nativeVideo ?? NativeVideoRegistry.shared.video(for: id)
+      let frame = video?.statsFrame
+      ViewerRegionLuma.read(frame?.image, hdr: frame?.hdr == true, crop: args["crop"], result: result)
     case "viewerScreenshot":
       guard let session = viewers[id] else { return result(error("no_session", "Session not found")) }
       let slot = (args["slot"] as? NSNumber)?.intValue ?? 0

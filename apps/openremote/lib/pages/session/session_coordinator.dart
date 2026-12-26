@@ -597,6 +597,7 @@ class SessionCoordinator extends ChangeNotifier {
         if (!_micStarting || !_micInstalling) return;
         onToast?.call(
           _strings().micInstallOnHost(
+            downloading: event['stage'] == 'download',
             windows: _remote?.platform == 'windows',
             linux: _remote?.platform == 'linux',
           ),

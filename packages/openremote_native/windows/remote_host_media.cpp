@@ -281,19 +281,28 @@ void HostSession::StartMicrophone(uint32_t epoch, bool install_driver) {
       using Status = RemoteAudioPlayer::MicrophoneStatus;
       if (status == Status::kMissing && install_driver) {
         self->microphone_.reset();
-        self->writer_->FrameJson({{V("kind"), V("microphone-setup")},
+        self->writer_->FrameJson({{V("kind"), V("microphone-setup")}, {V("stage"), V("download")},
                                   {V("epoch"), EncodableValue(static_cast<int64_t>(epoch))}});
         channel_internal::InstallVirtualMicrophone([weak, epoch](const char* error) {
           const auto session = weak.lock();
           if (!session || session->closed_ || session->microphone_epoch_ != epoch) return;
           if (error) session->ReportMicrophone(epoch, error);
           else session->StartMicrophone(epoch, false);
+        }, {}, [weak, epoch] {
+          const auto session = weak.lock();
+          if (!session || session->closed_ || session->microphone_epoch_ != epoch) return;
+          session->writer_->FrameJson({{V("kind"), V("microphone-setup")}, {V("stage"), V("install")},
+                                       {V("epoch"), EncodableValue(static_cast<int64_t>(epoch))}});
         });
         return;
       }
       switch (status) {
         case Status::kReady: self->ReportMicrophone(epoch, nullptr); break;
-        case Status::kMissing: self->ReportMicrophone(epoch, "windows-virtual-device-missing"); break;
+        case Status::kMissing: {
+          const auto issue = VirtualMicrophoneIssue();
+          self->ReportMicrophone(epoch, issue ? issue : "windows-virtual-device-failed");
+          break;
+        }
         case Status::kDefaultOutput: self->ReportMicrophone(epoch, "windows-virtual-device-default-output"); break;
         case Status::kFailed: self->ReportMicrophone(epoch, "windows-virtual-device-failed"); break;
       }
@@ -306,7 +315,12 @@ void HostSession::ReportMicrophone(uint32_t epoch, const char* error) {
                       {V("epoch"), EncodableValue(static_cast<int64_t>(epoch))}};
   if (error) {
     StopMicrophone();
-    result[V("error")] = V(error);
+    if (std::string(error).rfind("mic-", 0) == 0) {
+      result[V("error")] = V("virtual-device-install-failed");
+      if (std::string(error) != "mic-local-file") result[V("detail")] = V(error);
+    } else {
+      result[V("error")] = V(error);
+    }
   }
   writer_->FrameJson(result);
 }

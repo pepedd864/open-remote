@@ -1034,7 +1034,9 @@ void main() {
     await tester.tap(mic);
     await tester.pumpAndSettle();
     expect(micStates, [true]);
-    await event({'kind': 'microphone-setup'});
+    await event({'kind': 'microphone-setup', 'stage': 'download'});
+    expect(find.text('Downloading the microphone driver on the host…'), findsOneWidget);
+    await event({'kind': 'microphone-setup', 'stage': 'install'});
     expect(
       find.text(
         'Confirm the virtual microphone installation on the remote Mac.',
