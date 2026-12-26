@@ -438,6 +438,21 @@ Widget _recheck(BuildContext context, VoidCallback? action) => ORIconButton(
   onPressed: action,
 );
 
+Future<void> _showDisplayConflictHelp(BuildContext context) => showOUDialog<void>(
+  context,
+  builder: (context) {
+    final s = S.of(context);
+    return ORDialog(
+      icon: Icons.add_to_queue_outlined,
+      title: s.displayConflictTitle,
+      width: 460,
+      closeTooltip: s.done,
+      actions: [ORButton(label: s.ok, onPressed: () => Navigator.pop(context))],
+      child: Text(s.displayConflictSteps, style: context.or.text.body),
+    );
+  },
+);
+
 /// Windows service and virtual display state for [HostPermissionRows].
 mixin _HostServiceRows<T extends StatefulWidget> on State<T> {
   ({bool installed, bool running, bool virtualDisplay, bool needsUpdate, bool pathChanged})?
@@ -583,7 +598,14 @@ mixin _HostServiceRows<T extends StatefulWidget> on State<T> {
         trailing: busy
             ? _installSpinner
             : Row(mainAxisSize: MainAxisSize.min, children: [
-                if (canInstall || serviceComplete)
+                if (displayIssue?.code == 'vdd_conflict')
+                  ORButton(
+                    label: s.displayConflictHelp,
+                    variant: ORButtonVariant.secondary,
+                    size: ORButtonSize.small,
+                    onPressed: () => unawaited(_showDisplayConflictHelp(context)),
+                  )
+                else if (canInstall || serviceComplete)
                   trailing('vdd', check == 18 ? s.install : s.repair, ready: serviceComplete),
                 _recheck(context, _installing == null ? _recheckDisplay : null),
               ]),

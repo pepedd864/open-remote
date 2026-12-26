@@ -1051,6 +1051,21 @@ class S {
   String get hostPermissions => _t('被控权限', 'Permissions for being controlled');
   String get repair => _t('修复', 'Repair');
   String get componentRecheck => _t('重新检测', 'Check again');
+  String get displayConflictHelp => _t('处理方法', 'Help');
+  String get displayConflictTitle => _t('使用 OpenRemote 虚拟屏', 'Use an OpenRemote virtual display');
+  String get displayConflictSteps => _t(
+    'OpenRemote 只管理自己安装的虚拟屏。\n'
+    '保留原驱动时，仍可远控实体屏。\n\n'
+    '移除原虚拟屏可能中断远控。确认不用后再切换。\n\n'
+    '1. 接好实体显示器，确认能在本机操作。\n'
+    '2. 在原软件中移除 MttVDD 虚拟屏组件。仅禁用无效。\n'
+    '3. 返回这里，点击「重新检测」，按提示安装。',
+    'OpenRemote only manages its own virtual displays. You can keep the existing driver and control a physical display.\n\n'
+    'Removing a display may disconnect you. Only switch if you no longer need it.\n\n'
+    '1. Connect a monitor and check that you can use this PC locally.\n'
+    '2. Remove MttVDD in the original app. Disabling it is not enough.\n'
+    '3. Return here, select Check again and follow the installation prompts.',
+  );
   String get componentInstalling => _t('安装中，请确认 Windows 提示。', 'Installing. Approve the Windows prompt.');
   String get displayNeedsService => _t('驱动已安装，请先处理上方的系统助手。', 'Set up the system helper above.');
   String get helperReady => _t('已就绪', 'Ready');
@@ -1077,10 +1092,7 @@ class S {
       'vdd_pnp' => _t('设备管理器问题代码', 'Device Manager code'),
       'vdd_disable' => _t('无法进入待机状态，请断开远控。', 'Standby failed. Disconnect first.'),
       'vdd_busy' => _t('虚拟屏正在使用，请先断开远控。', 'In use. Disconnect before repair.'),
-      'vdd_conflict' => _t(
-        '其他软件已安装 MttVDD，原驱动未改动。',
-        'MttVDD belongs to another app.',
-      ),
+      'vdd_conflict' => _t('已有其他 MttVDD 虚拟屏。', 'Another MttVDD is installed.'),
       'cancelled' => _t('已取消 Windows 安装确认。', 'Windows installation prompt cancelled.'),
       'access_denied' => _t('Windows 拒绝访问，请检查权限。', 'Access denied. Check permissions.'),
       'helper_missing' => _t('缺少 open-remote.exe，请完整解压。', 'Missing open-remote.exe. Extract the full package.'),

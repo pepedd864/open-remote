@@ -115,7 +115,7 @@ class RemoteInput {
       const auto id = json::Str(in, "targetDisplay");
       if (!id.empty()) {
         if (extension) return;
-        const auto screens = virtual_display::Screens();
+        const auto screens = virtual_display::Screens(/*identify_managed=*/false);
         const auto screen = std::find_if(screens.begin(), screens.end(), [&](const auto& value) { return value.id == id; });
         if (screen == screens.end()) return;
         target = screen->device;
@@ -454,7 +454,7 @@ class RemoteInput {
       const auto id = json::Str(in, "targetDisplay");
       if (!id.empty()) {
         if (extension) return;
-        const auto screens = virtual_display::Screens();
+        const auto screens = virtual_display::Screens(/*identify_managed=*/false);
         const auto screen = std::find_if(screens.begin(), screens.end(), [&](const auto& value) { return value.id == id; });
         if (screen == screens.end()) return;
         target = screen->device;

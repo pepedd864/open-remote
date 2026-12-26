@@ -15,8 +15,11 @@
 #include <windows.h>
 #include <cfgmgr32.h>
 #include <cfg.h>
+#include <setupapi.h>
+#pragma comment(lib, "setupapi.lib")
 #pragma comment(lib, "cfgmgr32.lib")
 
+#include "remote_display_query.h"
 #include "remote_service.h"
 
 #include <algorithm>
@@ -38,7 +41,7 @@ inline bool Recorded() {
                      value, &size) != ERROR_SUCCESS) {
     return false;
   }
-  return _wcsicmp(value, L"ROOT\\OPENREMOTEVIRTUALDISPLAY\\0000") == 0;
+  return IsDisplayInstance(value);
 }
 
 inline bool SettingsPathReady() {
@@ -66,10 +69,10 @@ inline bool Installed() {
     ::RegCloseKey(pending);
     return false;
   }
-  wchar_t id[] = L"ROOT\\OPENREMOTEVIRTUALDISPLAY\\0000";
+  std::wstring id(kDisplayInstance);
   DEVINST node = 0;
   ULONG status = 0, problem = 0;
-  if (::CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
+  if (::CM_Locate_DevNodeW(&node, id.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
       ::CM_Get_DevNode_Status(&status, &problem, node, 0) != CR_SUCCESS ||
       ((status & DN_HAS_PROBLEM) ? problem != CM_PROB_DISABLED : !(status & DN_STARTED))) return false;
   wchar_t driver[256] = {}, ids[512] = {};
@@ -123,6 +126,103 @@ inline bool Request(bool on, int width, int height, std::string* error, int coun
   return true;
 }
 
+struct Configuration {
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+};
+
+inline Configuration Query(UINT32 flags, bool* succeeded = nullptr) {
+  if (succeeded) *succeeded = false;
+  // The path count can change between calls when a monitor arrives.
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    UINT32 paths = 0, modes = 0;
+    if (::GetDisplayConfigBufferSizes(flags, &paths, &modes) != ERROR_SUCCESS) break;
+    Configuration config;
+    const LONG result = ReadDisplayConfig(paths, modes, config.paths, config.modes,
+        [flags](auto* np, auto* p, auto* nm, auto* m) {
+          return ::QueryDisplayConfig(flags, np, p, nm, m, nullptr);
+        });
+    if (result == ERROR_INSUFFICIENT_BUFFER) continue;
+    if (result != ERROR_SUCCESS) break;
+    if (succeeded) *succeeded = true;
+    return config;
+  }
+  return {};
+}
+
+template <class Info>
+void DeviceInfo(Info& info, DISPLAYCONFIG_DEVICE_INFO_TYPE type, LUID adapter, UINT32 id) {
+  info.header.type = type;
+  info.header.size = sizeof(info);
+  info.header.adapterId = adapter;
+  info.header.id = id;
+}
+
+inline std::wstring SourceName(const DISPLAYCONFIG_PATH_SOURCE_INFO& source) {
+  DISPLAYCONFIG_SOURCE_DEVICE_NAME info{};
+  DeviceInfo(info, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, source.adapterId, source.id);
+  return ::DisplayConfigGetDeviceInfo(&info.header) == ERROR_SUCCESS ? info.viewGdiDeviceName : L"";
+}
+
+// Resolve the target's opaque adapter path to its actual PnP device. Never
+// infer ownership from a display name, driver family, substring or GDI index.
+inline bool IsOwnedAdapter(LUID adapter) {
+  DISPLAYCONFIG_ADAPTER_NAME name{};
+  DeviceInfo(name, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, adapter, 0);
+  if (::DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS || !name.adapterDevicePath[0]) return false;
+  const auto set = ::SetupDiCreateDeviceInfoList(nullptr, nullptr);
+  if (set == INVALID_HANDLE_VALUE) return false;
+  SP_DEVICE_INTERFACE_DATA link{sizeof(link)};
+  SP_DEVINFO_DATA device{sizeof(device)};
+  wchar_t instance[MAX_DEVICE_ID_LEN]{};
+  DWORD required = 0;
+  // A size-only query fills SP_DEVINFO_DATA and reports insufficient buffer.
+  const bool found = ::SetupDiOpenDeviceInterfaceW(set, name.adapterDevicePath, 0, &link) &&
+                     !::SetupDiGetDeviceInterfaceDetailW(set, &link, nullptr, 0, &required, &device) &&
+                     ::GetLastError() == ERROR_INSUFFICIENT_BUFFER &&
+                     ::CM_Get_Device_IDW(device.DevInst, instance, MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS;
+  ::SetupDiDestroyDeviceInfoList(set);
+  return found && IsDisplayInstance(instance);
+}
+
+// Cache only for the current topology snapshot. A driver restart can assign
+// another adapter LUID, and Windows can reuse a GDI display name.
+class DisplayOwnership {
+ public:
+  bool recorded() const { return recorded_; }
+
+  bool OwnsSource(const DISPLAYCONFIG_PATH_INFO& path, const Configuration& active) {
+    return OwnsDisplaySource(path, active.paths, [&](const auto& other) { return Owns(other); });
+  }
+
+  bool Owns(const DISPLAYCONFIG_PATH_INFO& path) {
+    if (!recorded_) return false;
+    const auto id = path.targetInfo.adapterId;
+    for (const auto& [key, owned] : adapters_) {
+      if (key.HighPart == id.HighPart && key.LowPart == id.LowPart) return owned;
+    }
+    return adapters_.emplace_back(id, IsOwnedAdapter(id)).second;
+  }
+
+ private:
+  bool recorded_ = Recorded();
+  std::vector<std::pair<LUID, bool>> adapters_;
+};
+
+inline std::vector<std::wstring> ManagedDevices() {
+  std::vector<std::wstring> managed;
+  DisplayOwnership ownership;
+  if (!ownership.recorded()) return managed;
+  const auto active = Query(QDC_ONLY_ACTIVE_PATHS);
+  for (const auto& path : active.paths) {
+    if (!ownership.OwnsSource(path, active)) continue;
+    const auto device = SourceName(path.sourceInfo);
+    if (!device.empty()) managed.push_back(device);
+  }
+  return managed;
+}
+
+// Name heuristics are only for distinguishing virtual from physical outputs.
 inline bool IsVirtualAdapter(const DISPLAY_DEVICEW& adapter) {
   std::wstring id = adapter.DeviceID;
   for (auto& c : id) c = static_cast<wchar_t>(std::towupper(c));
@@ -146,9 +246,13 @@ inline bool HasMonitor(const DISPLAY_DEVICEW& adapter) {
 }
 
 inline bool IsVirtualDevice(const std::wstring& device, bool managed_only = true) {
+  if (managed_only) {
+    const auto devices = ManagedDevices();
+    return std::find(devices.begin(), devices.end(), device) != devices.end();
+  }
   DISPLAY_DEVICEW adapter{sizeof(adapter)};
   for (DWORD i = 0; ::EnumDisplayDevicesW(nullptr, i, &adapter, 0); ++i, adapter = DISPLAY_DEVICEW{sizeof(adapter)}) {
-    if (device == adapter.DeviceName) return managed_only ? IsVirtualAdapter(adapter) : IsAnyVirtualAdapter(adapter);
+    if (device == adapter.DeviceName) return IsAnyVirtualAdapter(adapter);
   }
   return false;
 }
@@ -163,7 +267,7 @@ struct Screen {
   bool managed;
 };
 
-inline std::vector<Screen> Screens() {
+inline std::vector<Screen> Screens(bool identify_managed = true) {
   std::vector<Screen> screens;
   ::EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM out) -> BOOL {
     MONITORINFOEXW info{};
@@ -175,9 +279,16 @@ inline std::vector<Screen> Screens() {
     const auto number = name.substr(digit + 1);
     auto& list = *reinterpret_cast<std::vector<Screen>*>(out);
     list.push_back({"win-" + std::string(number.begin(), number.end()), name, monitor, info.rcMonitor,
-                    (info.dwFlags & MONITORINFOF_PRIMARY) != 0, IsVirtualDevice(name, false), IsVirtualDevice(name)});
+                    (info.dwFlags & MONITORINFOF_PRIMARY) != 0, IsVirtualDevice(name, false), false});
     return TRUE;
   }, reinterpret_cast<LPARAM>(&screens));
+  if (identify_managed && !screens.empty()) {
+    const auto managed = ManagedDevices();
+    for (auto& screen : screens) {
+      screen.managed = std::find(managed.begin(), managed.end(), screen.device) != managed.end();
+      if (screen.managed) screen.virtual_screen = true;
+    }
+  }
   std::stable_sort(screens.begin(), screens.end(), [](const Screen& a, const Screen& b) {
     if (a.virtual_screen != b.virtual_screen) return !a.virtual_screen;
     if (a.primary != b.primary) return a.primary;
@@ -191,6 +302,12 @@ inline std::optional<Screen> FindScreen(const std::wstring& device) {
     if (device.empty() ? screen.primary : screen.device == device) return screen;
   }
   return std::nullopt;
+}
+
+inline std::optional<Screen> FindManagedScreen(const std::wstring& device) {
+  if (device.empty()) return std::nullopt;
+  const auto screen = FindScreen(device);
+  return screen && screen->managed ? screen : std::nullopt;
 }
 
 inline bool Bounds(const std::wstring& device, RECT* rect, HMONITOR* monitor = nullptr) {
@@ -217,13 +334,8 @@ inline bool Bounds(const std::wstring& device, RECT* rect, HMONITOR* monitor = n
 // The virtual screen's device name (\\.\DISPLAYn) while it is on the
 // desktop, else empty.
 inline std::wstring Device() {
-  DISPLAY_DEVICEW adapter{sizeof(adapter)};
-  for (DWORD i = 0; ::EnumDisplayDevicesW(nullptr, i, &adapter, 0); ++i, adapter = DISPLAY_DEVICEW{sizeof(adapter)}) {
-    if ((adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) && IsVirtualAdapter(adapter)) {
-      return adapter.DeviceName;
-    }
-  }
-  return {};
+  const auto devices = ManagedDevices();
+  return devices.empty() ? std::wstring{} : devices.front();
 }
 
 inline std::optional<Screen> PreferredPhysicalScreen() {
@@ -235,7 +347,8 @@ inline std::optional<Screen> PreferredPhysicalScreen() {
       connected.emplace_back(adapter.DeviceName);
   }
   for (const auto& screen : Screens()) {
-    if (std::find(connected.begin(), connected.end(), screen.device) != connected.end()) return screen;
+    if (!screen.virtual_screen && std::find(connected.begin(), connected.end(), screen.device) != connected.end())
+      return screen;
   }
   return std::nullopt;
 }
