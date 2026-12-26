@@ -197,103 +197,55 @@ extension _SessionStage on _PhoneSessionPageState {
                   ],
                 ),
         ),
-        if (_immersiveMouse.platformCaptured && !_inPip)
+        if (_mouseLockHintTimer?.isActive == true && !_inPip)
           Positioned(
+            // Keep the adjacent panel and dock animations mounted on expiry.
+            key: const ValueKey('mouse-lock-overlay'),
             top: rawSafe.top + 8,
-            left: math.max(48.0, rawSafe.left + 12),
-            right: math.max(48.0, (landscape ? sideRight : rawSafe.right) + 12),
-            child: Center(
-              child: ORSessionGlass(
-                borderRadius: BorderRadius.circular(24),
-                child: TextButton(
-                  key: const ValueKey('pointer-capture-unlock-chip'),
-                  onPressed: _unlockPointerCapture,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.lock_open_rounded,
-                        size: 16,
-                        color: Colors.white,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          s.mouseCaptureUnlockChip(
-                            hasKeyboard: devices.hasKeyboard,
-                          ),
-                          style: const TextStyle(color: Colors.white),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+            left: rawSafe.left + 12,
+            right: (landscape ? sideRight : rawSafe.right) + 12,
+            child: IgnorePointer(
+              child: Center(
+                child: Semantics(
+                  liveRegion: true,
+                  child: SessionCardSurface(
+                    key: const ValueKey('pointer-capture-hint'),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _lastAnnouncedLock ? Icons.mouse_outlined : Icons.lock_open_rounded,
+                          size: 14,
+                          color: Colors.white,
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            _lastAnnouncedLock ? s.mouseLocked : s.mouseUnlocked,
+                            style: context.or.text.body.copyWith(
+                              fontSize: 12,
+                              height: 1.33,
+                              fontWeight: FontWeight.w500,
+                              color: Colors.white,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
           )
-        else if (_immersiveMouse.shortcutPaused &&
-            _immersiveMouse.canToggle &&
-            !_resumeLockHintDismissed &&
-            !_inPip &&
-            !_sidePanel &&
-            !_bottomSheetOpen &&
-            !_modalOpen)
+        else if (!_lockPortraitOnExit &&
+            _hasPeripherals &&
+            !_immersiveMouse.canToggle &&
+            !_hintDismissed &&
+            !_inPip)
           Positioned(
-            top: rawSafe.top + 8,
-            left: math.max(48.0, rawSafe.left + 12),
-            right: math.max(48.0, (landscape ? sideRight : rawSafe.right) + 12),
-            child: Center(
-              child: ORSessionGlass(
-                borderRadius: BorderRadius.circular(24),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: TextButton(
-                        key: const ValueKey('pointer-capture-resume-chip'),
-                        onPressed: _resumePointerCapture,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.lock_outline_rounded,
-                              size: 16,
-                              color: Colors.white,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                s.mouseCaptureResumeChip(
-                                  hasKeyboard: devices.hasKeyboard,
-                                ),
-                                style: const TextStyle(color: Colors.white),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    ORIconButton(
-                      key: const ValueKey('pointer-capture-resume-dismiss'),
-                      icon: Icons.close_rounded,
-                      tooltip: s.close,
-                      size: 36,
-                      iconSize: 16,
-                      color: Colors.white70,
-                      onPressed: () =>
-                          _setState(() => _resumeLockHintDismissed = true),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          )
-        else if (!_lockPortraitOnExit && _hasPeripherals && !_hintDismissed && !_inPip)
-          Positioned(
+            key: const ValueKey('peripheral-names-overlay'),
             top: rawSafe.top + 8,
             left: 48,
             right: 48,
@@ -484,6 +436,7 @@ extension _SessionStage on _PhoneSessionPageState {
                             _touchDragging = false;
                             if (controls &&
                                 _m.touchMode &&
+                                !_isZoomed &&
                                 !_stageHadMultiplePointers &&
                                 d.pointerCount == 1) {
                               _twoFingerTap.reset();
@@ -555,7 +508,7 @@ extension _SessionStage on _PhoneSessionPageState {
                             if (_stageHadMultiplePointers) return;
                             if (!controls) {
                               // In view-only mode, single finger pans when zoomed in.
-                              if (_zoom > 1.02) {
+                              if (_isZoomed) {
                                 _setState(
                                   () => _pan = _clampPan(
                                     _pan + d.focalPointDelta,
@@ -568,12 +521,23 @@ extension _SessionStage on _PhoneSessionPageState {
                               return;
                             }
                             if (_m.touchMode) {
-                              final p = _stageToRemote(
-                                d.localFocalPoint,
-                                screen,
-                              );
-                              _m.cursor = p;
-                              _sendMove(p);
+                              if (_touchDragging) {
+                                final p = _stageToRemote(
+                                  d.localFocalPoint,
+                                  screen,
+                                );
+                                _m.cursor = p;
+                                _sendMove(p);
+                              } else if (_isZoomed) {
+                                _setState(
+                                  () => _pan = _clampPan(
+                                    _pan + d.focalPointDelta,
+                                    viewport,
+                                    base,
+                                    _zoom,
+                                  ),
+                                );
+                              }
                             } else {
                               moveCursor(d.focalPointDelta);
                             }
@@ -613,7 +577,8 @@ extension _SessionStage on _PhoneSessionPageState {
                           },
                     child: const ColoredBox(color: Colors.black),
                   ),
-                  holdDrag: controls && !_m.touchMode,
+                  holdDrag:
+                      controls && !nativeTouchStage && (!_m.touchMode || _isZoomed),
                   screen: screen,
                   moveCursor: moveCursor,
                 ),
@@ -627,9 +592,12 @@ extension _SessionStage on _PhoneSessionPageState {
                     completed: _skipEntrance,
                     duration: const Duration(milliseconds: 520),
                     scale: _live ? 1.06 : 1.03,
-                    child: _remotePicture(
-                      screen.shift(-viewport.topLeft),
-                      showLocalCursor: showLocalCursor,
+                    child: StatsPicture(
+                      key: _statsPicture,
+                      child: _remotePicture(
+                        screen.shift(-viewport.topLeft),
+                        showLocalCursor: showLocalCursor,
+                      ),
                     ),
                   ),
                 ),
@@ -710,6 +678,7 @@ extension _SessionStage on _PhoneSessionPageState {
                   left: leftOverlay + ORSpace.md,
                   top: topOverlay + ORSpace.md,
                   child: SessionNetworkOverlay(
+                    picture: _statsPicture,
                     stats: _live
                         ? _hudStats
                         : sessionNetworkPreviewStats.copyWith(since: _since),
@@ -974,39 +943,45 @@ extension _SessionStage on _PhoneSessionPageState {
                       else if ((_held == null ? _multiScreen.merged : _held!.screens) case final layout?)
                         MultiScreenPicture(layout: layout, mainTexture: picture!.textureId)
                       else if (hdr && defaultTargetPlatform == TargetPlatform.iOS)
-                        UiKitView(
-                          key: ValueKey(picture!.id),
-                          viewType: 'openremote_native/hdr',
-                          creationParams: picture.id,
-                          creationParamsCodec: const StandardMessageCodec(),
-                          hitTestBehavior:
-                              PlatformViewHitTestBehavior.transparent,
+                        StatsNativeVideo(
+                          id: picture!.id,
+                          child: UiKitView(
+                            key: ValueKey(picture.id),
+                            viewType: 'openremote_native/hdr',
+                            creationParams: picture.id,
+                            creationParamsCodec: const StandardMessageCodec(),
+                            hitTestBehavior:
+                                PlatformViewHitTestBehavior.transparent,
+                          ),
                         )
                       else if (hdr &&
                           defaultTargetPlatform == TargetPlatform.android)
-                        PlatformViewLink(
-                          key: ValueKey(picture!.id),
-                          viewType: 'openremote_native/hdr',
-                          surfaceFactory: (context, controller) =>
-                              AndroidViewSurface(
-                                controller: controller as AndroidViewController,
-                                gestureRecognizers: const {},
-                                hitTestBehavior:
-                                    PlatformViewHitTestBehavior.transparent,
-                              ),
-                          onCreatePlatformView: (params) =>
-                              PlatformViewsService.initExpensiveAndroidView(
-                                  id: params.id,
-                                  viewType: params.viewType,
-                                  layoutDirection: Directionality.of(context),
-                                  creationParams: picture.id,
-                                  creationParamsCodec:
-                                      const StandardMessageCodec(),
-                                )
-                                ..addOnPlatformViewCreatedListener(
-                                  params.onPlatformViewCreated,
-                                )
-                                ..create(),
+                        StatsNativeVideo(
+                          id: picture!.id,
+                          child: PlatformViewLink(
+                            key: ValueKey(picture.id),
+                            viewType: 'openremote_native/hdr',
+                            surfaceFactory: (context, controller) =>
+                                AndroidViewSurface(
+                                  controller: controller as AndroidViewController,
+                                  gestureRecognizers: const {},
+                                  hitTestBehavior:
+                                      PlatformViewHitTestBehavior.transparent,
+                                ),
+                            onCreatePlatformView: (params) =>
+                                PlatformViewsService.initExpensiveAndroidView(
+                                    id: params.id,
+                                    viewType: params.viewType,
+                                    layoutDirection: Directionality.of(context),
+                                    creationParams: picture.id,
+                                    creationParamsCodec:
+                                        const StandardMessageCodec(),
+                                  )
+                                  ..addOnPlatformViewCreatedListener(
+                                    params.onPlatformViewCreated,
+                                  )
+                                  ..create(),
+                          ),
                         )
                       else if (picture != null)
                         Texture(

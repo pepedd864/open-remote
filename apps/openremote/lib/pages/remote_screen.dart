@@ -41,6 +41,7 @@ import 'session/session_unlock.dart';
 import 'session/reconnect.dart';
 import 'session/stream_stall_monitor.dart';
 import 'session/windows_hdr_viewport.dart';
+import 'session/stats_contrast.dart';
 import 'video_settings.dart';
 
 export 'session/remote_models.dart';
@@ -226,8 +227,7 @@ class RemoteScreenState extends State<RemoteScreen>
     onTransition: _onPointerLockTransition,
   );
   Timer? _pointerLockNoticeTimer;
-  String? _pointerLockNotice;
-  bool _pointerLockNoticeLocked = false;
+  PointerLockNotice? _pointerLockNotice;
   final _pointerLockOverlay = GlobalKey();
   bool _routeCurrent = true;
   int _buttons = 0;
@@ -1320,12 +1320,15 @@ class RemoteScreenState extends State<RemoteScreen>
     if (!(_held?.hdr ?? _showHDR) && !native) return texture;
     // SDR and HDR share one native view, so a change between them keeps it.
     return switch (defaultTargetPlatform) {
-      TargetPlatform.macOS => AppKitView(
-        key: ValueKey(viewer.id),
-        viewType: 'openremote_native/native-video',
-        creationParams: viewer.id,
-        creationParamsCodec: const StandardMessageCodec(),
-        hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+      TargetPlatform.macOS => StatsNativeVideo(
+        id: viewer.id,
+        child: AppKitView(
+          key: ValueKey(viewer.id),
+          viewType: 'openremote_native/native-video',
+          creationParams: viewer.id,
+          creationParamsCodec: const StandardMessageCodec(),
+          hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+        ),
       ),
       TargetPlatform.windows => WindowsHdrViewport(
         key: ValueKey(viewer.id),
@@ -1499,9 +1502,9 @@ class RemoteScreenState extends State<RemoteScreen>
                     ),
                   if (_pointerLockNotice case final notice?)
                     PointerLockBanner(
-                      text: notice,
+                      notice: notice,
+                      shortcut: _pointerLockShortcutLabel(),
                       cardKey: _pointerLockOverlay,
-                      locked: _pointerLockNoticeLocked,
                     ),
                   if (_clipboardNotice)
                     Positioned(

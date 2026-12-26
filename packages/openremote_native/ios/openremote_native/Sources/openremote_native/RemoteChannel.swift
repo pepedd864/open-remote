@@ -130,6 +130,9 @@ final class RemoteChannel {
       let rect = args["rect"] as? [String: Double]
       let position = rect.map { CGRect(x: $0["x"] ?? 0, y: $0["y"] ?? 0, width: $0["width"] ?? 0, height: $0["height"] ?? 0) }
       DispatchQueue.main.async { viewer.enterPictureInPicture(position: position) { result($0) } }
+    case "viewerRegionLuma":
+      ViewerRegionLuma.read(viewers[id]?.hdrVideo.frame?.decodedHDR, hdr: true,
+                            crop: args["crop"], result: result)
     case "viewerScreenshot":
       guard let viewer = viewers[id] else { return result(error("no_session")) }
       let slot = (args["slot"] as? NSNumber)?.intValue ?? 0

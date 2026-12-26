@@ -106,7 +106,16 @@ main { padding: 20px 28px 40px; min-width: 0; }
 }
 
 .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+.service-stats { display: contents; }
+@media (min-width: 1360px) {
+  .stats { grid-template-columns: repeat(2, minmax(180px, 1.4fr)) repeat(5, minmax(0, 1fr)); }
+  .service-stats { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: inherit; }
+}
 .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+button.stat { color: inherit; text-align: left; }
+button.stat:is(:hover, :focus-visible) { border-color: var(--accent); }
+button.stat .label::after { content: "›"; margin-left: 6px; color: var(--accent); }
+button.stat .label, button.stat .value { display: block; }
 .stat .label { color: var(--text2); font-size: 13px; }
 .stat .value { font-size: 24px; font-weight: 600; margin-top: 4px; }
 .stat .value.small { font-size: 16px; }
@@ -182,6 +191,8 @@ td.pre { white-space: pre-wrap; max-width: 420px; }
   #tabs button { flex-shrink: 0; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat { padding: 12px; overflow-wrap: anywhere; }
+  .stat .value:not(.small) { font-size: clamp(18px, 6vw, 24px); }
+  .service-stats .stat:last-child { grid-column: 1 / -1; }
 }
 
 th .sort { display: inline-flex; gap: 6px; align-items: center; background: none; color: inherit; padding: 5px 0; border-radius: 3px; }

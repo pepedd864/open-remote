@@ -314,9 +314,11 @@ func (b *broker) adminOverview(w http.ResponseWriter, _ *http.Request, _ identit
 	}
 	b.mu.Lock()
 	onlineMap := b.onlineDevicesLocked()
+	onlineUsers := make(map[string]struct{}, len(onlineMap))
 	onlineVersions := make(map[string]string, len(onlineMap))
 	for key := range onlineMap {
 		if user, deviceID, ok := strings.Cut(key, "/"); ok {
+			onlineUsers[user] = struct{}{}
 			onlineVersions[key] = b.liveDeviceSoftwareLocked(user, deviceID, "").version
 		}
 	}
@@ -343,7 +345,10 @@ func (b *broker) adminOverview(w http.ResponseWriter, _ *http.Request, _ identit
 		return -compareAppVersion(a.Version, c.Version)
 	})
 	writeJSON(w, 200, map[string]any{
-		"accounts": accountCount, "accountLimit": b.config.Accounts.maxAccounts, "onlineDevices": online, "connections": len(b.connections), "connectionLimit": cap(b.connections), "activeSessions": sessions, "paths": paths,
+		"accounts": accountCount, "accountLimit": b.config.Accounts.maxAccounts,
+		"onlineUsers": len(onlineUsers), "onlineDevices": online,
+		"connections": len(b.connections), "connectionLimit": cap(b.connections),
+		"activeSessions": sessions, "paths": paths,
 		"started": b.started.Unix(), "uptime": int64(time.Since(b.started) / time.Second),
 		"turn": len(b.turnURLs()) > 0, "relayPolicyMode": b.effectiveRelayMode(), "smtp": b.smtpMode(),
 		"serverVersion": b.config.Compatibility.ServerVersion, "clientVersions": clientVersions,

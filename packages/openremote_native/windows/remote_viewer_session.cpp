@@ -875,8 +875,11 @@ void ViewerSession::ReceiveEvent(EncodableMap event) {
     if (epoch == 0 || epoch != mic_epoch_) return;
     if (kind == "microphone-setup") {
       if (!mic_timer_) return;
-      WaitForMicrophone(epoch, 125000, "virtual-device-install-cancelled");
-      Emit({{V("kind"), V("microphone-setup")}});
+      const auto stage = json::Str(event, "stage");
+      WaitForMicrophone(epoch, stage == "download" ? 215000 : stage == "install" ? 180000 : 125000,
+                        stage == "download" ? "mic-download-timeout" :
+                        stage == "install" ? "mic-setup-timeout" : "virtual-device-install-cancelled");
+      Emit({{V("kind"), V("microphone-setup")}, {V("stage"), EncodableValue(stage)}});
     } else if (kind == "microphone-ready") {
       if (!mic_timer_) return;
       CancelMicrophoneTimer();

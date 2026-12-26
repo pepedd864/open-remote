@@ -173,6 +173,23 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
                                                 {V("virtualDisplay"), EncodableValue(virtual_display::Installed())}}));
     return;
   }
+  if (method == "checkVirtualDisplay") {
+    auto shared = std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+    channel_internal::Process child;
+    if (!channel_internal::Spawn(L"service vdd-check", &child)) {
+      shared->Success(EncodableValue(19));
+      return;
+    }
+    ::CloseHandle(child.input);
+    ::CloseHandle(child.output);
+    std::thread([process = child.process, shared] {
+      DWORD code = 19;
+      if (::WaitForSingleObject(process, 15000) == WAIT_OBJECT_0) ::GetExitCodeProcess(process, &code);
+      ::CloseHandle(process);
+      OnMain([shared, code] { shared->Success(EncodableValue(static_cast<int64_t>(code))); });
+    }).detach();
+    return;
+  }
   if (method == "installHostService") {
     // `open-remote service install` elevated (Windows asks for approval).
     const std::wstring helper = HelperPath();
@@ -236,8 +253,23 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
     return;
   }
   if (method == "hostMicrophoneSetupIssue") {
-    if (HasVirtualMicrophone()) result->Success();
-    else result->Success(V("windows-virtual-device-missing"));
+    auto shared = std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+    std::thread([shared] {
+      const auto issue = VirtualMicrophoneIssue();
+      OnMain([shared, issue] {
+        if (issue) shared->Success(V(issue));
+        else shared->Success();
+      });
+    }).detach();
+    return;
+  }
+  if (method == "hostMicrophoneProgress") {
+    result->Success(EncodableValue(channel_internal::MicrophoneInstallProgress()));
+    return;
+  }
+  if (method == "openSoundSettings") {
+    const auto launched = ::ShellExecuteW(nullptr, L"open", L"ms-settings:sound", nullptr, nullptr, SW_SHOW);
+    result->Success(EncodableValue(reinterpret_cast<INT_PTR>(launched) > 32));
     return;
   }
   if (method == "installHostMicrophone") {
@@ -245,7 +277,7 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
     channel_internal::InstallVirtualMicrophone([shared](const char* error) {
       if (error) shared->Error(error);
       else shared->Success();
-    });
+    }, channel_internal::Wide(json::Str(args, "zip")), {}, json::Bool(args, "repair"));
     return;
   }
   if (method == "available") {

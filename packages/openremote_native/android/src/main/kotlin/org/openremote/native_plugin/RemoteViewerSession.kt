@@ -675,8 +675,13 @@ internal class RemoteViewerSession(
                 if (epoch != micEpoch) return
                 when (event["kind"]) {
                     "microphone-setup" -> if (micTimeout != null) {
-                        waitForMicrophone(epoch, 125_000, "virtual-device-install-cancelled")
-                        emit(mapOf("kind" to "microphone-setup"))
+                        val stage = event["stage"] as? String ?: ""
+                        when (stage) {
+                            "download" -> waitForMicrophone(epoch, 215_000, "mic-download-timeout")
+                            "install" -> waitForMicrophone(epoch, 180_000, "mic-setup-timeout")
+                            else -> waitForMicrophone(epoch, 125_000, "virtual-device-install-cancelled")
+                        }
+                        emit(mapOf("kind" to "microphone-setup", "stage" to stage))
                     }
                     "microphone-ready" -> {
                         micTimeout?.let(mainHandler::removeCallbacks) ?: return
@@ -1041,6 +1046,41 @@ internal class RemoteViewerSession(
         microphone = null
         if (epoch != 0) send(mapOf("kind" to "microphone-stop", "epoch" to epoch))
         if (epoch != 0 || error != null) emit(mapOf("kind" to "microphone-state", "enabled" to false, "error" to error))
+    }
+
+    @android.annotation.TargetApi(34)
+    fun hdrRegionLuma(crop: List<Double>, done: (Int?) -> Unit) {
+        val video = hdrSurface ?: return done(null)
+        val surface = video.getView() as? android.view.SurfaceView ?: return done(null)
+        if (closed || hdrRequest == null || crop.any { it !in 0.0..1.0 }) return done(null)
+        val rect = android.graphics.Rect(
+            (crop[0] * frameWidth).toInt(), (crop[1] * frameHeight).toInt(),
+            (crop[2] * frameWidth).toInt(), (crop[3] * frameHeight).toInt(),
+        )
+        if (rect.isEmpty) return done(null)
+        val tile = Bitmap.createBitmap(15, 15, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(surface, rect, tile, { status ->
+                val value = try {
+                    if (status == PixelCopy.SUCCESS && !closed && hdrSurface === video) {
+                        val pixels = IntArray(15 * 15)
+                        tile.getPixels(pixels, 0, 15, 0, 0, 15, 15)
+                        for (i in pixels.indices) {
+                            val p = pixels[i]
+                            pixels[i] = (54 * (p shr 16 and 255) + 183 * (p shr 8 and 255) + 19 * (p and 255)) shr 8
+                        }
+                        pixels.sort()
+                        pixels[pixels.size / 2]
+                    } else null
+                } finally {
+                    tile.recycle()
+                }
+                done(value)
+            }, mainHandler)
+        } catch (_: IllegalArgumentException) {
+            tile.recycle()
+            done(null)
+        }
     }
 
     fun screenshot(onResult: (Map<String, Any?>?) -> Unit) {

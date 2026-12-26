@@ -193,7 +193,7 @@ std::optional<virtual_display::Screen> FallbackScreen(const std::wstring& except
 }
 
 bool CloseManagedScreens() {
-  if (!virtual_display::Installed()) return true;
+  if (!virtual_display::Recorded()) return true;
   std::string error;
   // DWM may briefly veto removal of the last headless path. A service
   // reply alone does not mean that Windows has detached the monitor.
@@ -1100,7 +1100,7 @@ void HostSession::StartControls() {
                                                     [writer](EncodableMap message) {
                                                       if (auto w = writer.lock()) w->FrameJson(message);
                                                     });
-  if (virtual_display::Installed()) {
+  if (ServiceRunning() && virtual_display::Installed()) {
     std::weak_ptr<HostSession> weak = shared_from_this();
     controls_->SetVirtualDisplay(virtual_on_);
     controls_->SetVirtualDisplaySwitch([weak](bool on, std::function<void(bool)> done) {
@@ -1328,7 +1328,7 @@ void HostSession::AnnounceDisplays() {
   const auto current = virtual_display::FindScreen(format_.display);
   if (!current) return;
   const auto screens = SessionScreens(show_managed_screens_);
-  const bool driver = virtual_display::Installed();
+  const bool driver = ServiceRunning() && virtual_display::Installed();
   const int dwm_refresh = DwmActualRefreshMilliHz();
   EncodableList displays;
   for (const auto& screen : screens) {
@@ -1442,7 +1442,8 @@ void HostSession::ChangeDisplay(const std::string& operation, const EncodableMap
   if (operation == "display-primary" && (current->id != target_id || target->primary || screens.size() < 2)) {
     return reject("Select a non-primary display first");
   }
-  if ((add || remove) && !virtual_display::Installed()) return reject("Install the virtual display driver first");
+  if ((add || remove) && !ServiceRunning()) return reject("Check the Windows system helper and reconnect");
+  if ((add || remove) && !virtual_display::Installed()) return reject("Recheck the virtual display driver on the Windows host");
   if (operation == "display-remove" && screens.size() < 2) return reject("At least one usable display must remain");
   if (refresh_millihz != 0 &&
       (operation != "display-config" || width < 320 || width > 16384 || height < 240 || height > 16384 ||
@@ -1485,7 +1486,7 @@ void HostSession::ChangeDisplay(const std::string& operation, const EncodableMap
           next = device;
         } else if (operation == "display-add") {
           auto output = virtual_display::AddScreenWithMode(width, height, scale, !virtual_display::AnyPhysicalScreen(),
-                                                           &affected, before_reload);
+                                                           &affected, before_reload, &error);
           if (output) {
             next = added = output->device;
           } else {

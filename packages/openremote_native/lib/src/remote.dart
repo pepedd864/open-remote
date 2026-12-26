@@ -42,13 +42,32 @@ abstract final class ORRemote {
     try {
       return await _channel.invokeMethod<String>('hostMicrophoneSetupIssue');
     } on MissingPluginException {
+      return defaultTargetPlatform == TargetPlatform.windows ? 'mic-enumeration-failed' : null;
+    } on PlatformException {
+      return 'mic-enumeration-failed';
+    }
+  }
+
+  static Future<T?> _component<T>(String method) async {
+    try {
+      return await _channel.invokeMethod<T>(method);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
       return null;
     }
   }
 
-  static Future<String?> installHostMicrophone() async {
+  static Future<int?> checkVirtualDisplay() => _component<int>('checkVirtualDisplay');
+  static Future<String?> hostMicrophoneProgress() => _component<String>('hostMicrophoneProgress');
+  static Future<bool?> openSoundSettings() => _component<bool>('openSoundSettings');
+
+  static Future<String?> installHostMicrophone({String? zip, bool repair = false}) async {
     try {
-      await _channel.invokeMethod<void>('installHostMicrophone');
+      await _channel.invokeMethod<void>('installHostMicrophone', {
+        'zip': ?zip,
+        if (repair) 'repair': true,
+      });
       return null;
     } on PlatformException catch (error) {
       return error.code;
@@ -58,6 +77,20 @@ abstract final class ORRemote {
   }
 
   static final _channel = desktop.remoteChannel();
+
+  /// Normalized crop of a native platform view. No image leaves the renderer.
+  static Future<int?> viewerRegionLuma(String id, Rect crop) async {
+    try {
+      return await _channel.invokeMethod<int>('viewerRegionLuma', {
+        'id': id,
+        'crop': [crop.left, crop.top, crop.right, crop.bottom],
+      });
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
   static final _viewers = <String, StreamController<Map<String, Object?>>>{};
   static final _hosts = <String, StreamController<Map<String, Object?>>>{};
   static bool _listening = false;

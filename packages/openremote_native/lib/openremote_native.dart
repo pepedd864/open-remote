@@ -439,6 +439,9 @@ abstract final class OpenRemoteNative {
     return _call<String>('pickDirectory', {'title': ?title, 'initial': ?initial});
   }
 
+  static Future<String?> pickCablePackage() =>
+      _call<String>('pickCablePackage', {'title': 'VBCABLE_Driver_Pack46.zip'});
+
   /// Enables or disables external OS file drag-and-drop for this window.
   static Future<bool> enableExternalFileDrop(bool enabled) async {
     if (!_desktop) return false;
