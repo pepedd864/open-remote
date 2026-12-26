@@ -187,7 +187,7 @@ std::vector<virtual_display::Screen> SessionScreens(bool show_managed = true) {
 std::optional<virtual_display::Screen> FallbackScreen(const std::wstring& except, bool show_managed) {
   const auto screens = SessionScreens(show_managed);
   for (const auto& screen : screens) {
-    if (screen.device != except) return screen;
+    if (screen.device != except && (!screen.virtual_screen || screen.managed)) return screen;
   }
   return std::nullopt;
 }
@@ -935,7 +935,7 @@ void HostSession::StartPreparedCapture() {
         initial = virtual_display::PreferredPhysicalScreen();
         if (!initial && virtual_display::Installed()) {
           const auto existing = virtual_display::Device();
-          if (!existing.empty()) initial = virtual_display::FindScreen(existing);
+          initial = virtual_display::FindManagedScreen(existing);
           if (!initial) {
             // Reserve connectors while the driver is off. Later additions must
             // not restart the only adapter keeping this desktop alive.
@@ -953,9 +953,10 @@ void HostSession::StartPreparedCapture() {
             RemoteLog(("virtual display setup ms=" + std::to_string(::GetTickCount64() - started) +
                        " ready=" + std::to_string(initial.has_value())).c_str());
             if (session->closed_) return;
-            // Preserve the default desktop fallback if a screen appeared
-            // while the driver was starting.
-            if (!initial && !virtual_display::FindScreen(L"")) {
+            // A real monitor may have appeared during startup. Do not count
+            // another application's running virtual display as a successful start.
+            if (!initial) initial = virtual_display::PreferredPhysicalScreen();
+            if (!initial) {
               display_phase("virtual-display-failed");
               return;
             }
@@ -1338,7 +1339,8 @@ void HostSession::AnnounceDisplays() {
     EncodableMap info{{V("id"), EncodableValue(screen.id)},
                       {V("name"), EncodableValue(screen.managed ? std::string("OpenRemote Virtual Display") : Utf8(screen.device))},
                       {V("primary"), EncodableValue(screen.primary)},
-                      {V("canSetPrimary"), EncodableValue(mode_ == "control" && screens.size() > 1)},
+                      {V("canSetPrimary"), EncodableValue(mode_ == "control" && screens.size() > 1 &&
+                                                          (!screen.virtual_screen || managed))},
                       {V("virtual"), EncodableValue(screen.virtual_screen)},
                       {V("width"), EncodableValue(pixel_w)},
                       {V("height"), EncodableValue(pixel_h)},
@@ -1439,6 +1441,9 @@ void HostSession::ChangeDisplay(const std::string& operation, const EncodableMap
   if (!add && (target == screens.end() || (remove && !target->managed))) {
     return reject("The selected screen is unavailable");
   }
+  if (operation == "display-primary" && target->virtual_screen && !target->managed) {
+    return reject("This virtual display is not managed by OpenRemote");
+  }
   if (operation == "display-primary" && (current->id != target_id || target->primary || screens.size() < 2)) {
     return reject("Select a non-primary display first");
   }
@@ -1502,7 +1507,7 @@ void HostSession::ChangeDisplay(const std::string& operation, const EncodableMap
           }
         } else if (operation == "display-remove") {
           const auto alternative = FallbackScreen(device, show_managed);
-          const auto removing = virtual_display::FindScreen(device);
+          const auto removing = virtual_display::FindManagedScreen(device);
           if (alternative && removing &&
               (!removing->primary || self->RestorePrimary(device)) &&
               virtual_display::CloseScreen(device)) {
@@ -1527,7 +1532,7 @@ void HostSession::ChangeDisplay(const std::string& operation, const EncodableMap
           const std::string previous = have_size ? display_modes::Current(device) : std::string{};
           const int previous_refresh = have_size ? display_modes::CurrentRefreshMilliHz(device) : 0;
           const auto subject = virtual_display::FindScreen(device);
-          if (!subject) {
+          if (!subject || (subject->virtual_screen && !subject->managed)) {
             error = "The selected display is no longer available";
           } else if (have_size) {
             if (!virtual_display::ConfigureScreen(*subject, width, height, refresh_millihz, scale, &affected,
@@ -1587,7 +1592,9 @@ void HostSession::ChangeDisplay(const std::string& operation, const EncodableMap
                   bool restored;
                   {
                     std::lock_guard<std::mutex> lock(virtual_topology);
-                    restored = display_modes::Apply(rollback_mode, affected.empty() ? current.device : affected, rollback_refresh);
+                    const auto& rollback_device = affected.empty() ? current.device : affected;
+                    restored = virtual_display::FindManagedScreen(rollback_device) &&
+                               display_modes::Apply(rollback_mode, rollback_device, rollback_refresh);
                   }
                   if (!restored) return self->Finish(reason);
                   ::Sleep(350);

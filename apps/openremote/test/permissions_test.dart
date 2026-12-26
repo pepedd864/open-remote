@@ -288,6 +288,17 @@ void main() {
       expect(find.textContaining(entry.value), findsOneWidget);
       expect(installs.last, isTrue);
       expect(vdd, isFalse);
+      if (failure == 'vdd_conflict') {
+        // The install itself can detect a conflict after a clean preflight.
+        expect(find.text('处理方法'), findsOneWidget);
+        expect(find.text('安装'), findsOneWidget); // microphone only
+        final count = installs.length;
+        await tester.tap(find.byIcon(Icons.refresh_rounded).first);
+        await tester.pumpAndSettle();
+        expect(installs, hasLength(count));
+        expect(find.text('处理方法'), findsNothing);
+        expect(find.text('安装'), findsNWidgets(2));
+      }
     }
     failure = null;
     await tester.tap(find.text('安装').first);
@@ -409,7 +420,7 @@ void main() {
     expect(ready, isTrue);
     expect(find.text('已就绪'), findsNWidgets(2));
     for (final entry in {
-      10: '其他软件已安装 MttVDD', 13: '找不到安装文件', 14: '请重启 Windows 后重新检测', 15: '仅支持 x64',
+      10: '已有其他 MttVDD 虚拟屏', 13: '找不到安装文件', 14: '请重启 Windows 后重新检测', 15: '仅支持 x64',
       16: '校验失败', 19: '无法检测', 20: '写入虚拟屏', 22: '待机状态',
       23: '虚拟屏正在使用', 1031: '问题代码 (31)', 0x20000057: '绑定虚拟屏驱动。 (87)',
     }.entries) {
@@ -419,6 +430,20 @@ void main() {
       expect(find.textContaining(entry.value), findsOneWidget);
       expect(find.textContaining('支持无显示器远控'), findsNothing);
       expect(find.textContaining(' · '), findsNothing);
+      if (check == 10) {
+        await tester.tap(find.text('处理方法'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('确认能在本机操作'), findsOneWidget);
+        expect(find.textContaining('在原软件中移除 MttVDD 虚拟屏组件'), findsOneWidget);
+        expect(find.textContaining('点击「重新检测」'), findsOneWidget);
+        expect(find.text('卸载'), findsNothing);
+        await tester.tap(find.text('好'));
+        await tester.pumpAndSettle();
+        expect(find.text('处理方法'), findsOneWidget);
+        expect(ready, isFalse);
+      } else {
+        expect(find.text('处理方法'), findsNothing);
+      }
       if (check == 10 || check == 14 || check == 15 || check == 16) {
         expect(find.text('修复'), findsNothing);
         expect(find.text('安装'), findsNothing);
