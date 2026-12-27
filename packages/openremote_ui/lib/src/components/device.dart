@@ -292,7 +292,7 @@ class ORActionBar extends StatelessWidget {
               color: k <= 0.5
                   ? Color.lerp(Colors.transparent, c.hover, k * 2)
                   : Color.lerp(c.hover, c.pressed, (k - 0.5) * 2),
-              padding: EdgeInsets.symmetric(vertical: stacked ? ORSpace.md : ORSpace.md + 2, horizontal: ORSpace.md),
+              padding: EdgeInsets.symmetric(vertical: stacked ? ORSpace.md : ORSpace.md + 2, horizontal: stacked ? ORSpace.sm : ORSpace.md),
               child: child,
             ),
             child: a.iconOnly
@@ -303,7 +303,16 @@ class ORActionBar extends StatelessWidget {
                     children: [
                       icon,
                       const SizedBox(height: ORSpace.xs + 2),
-                      Text(a.label, style: t.body.copyWith(color: color, fontSize: 13)),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          a.label,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.clip,
+                          style: t.body.copyWith(color: color, fontSize: 13),
+                        ),
+                      ),
                     ],
                   )
                 : Row(
@@ -384,6 +393,8 @@ class ORDeviceRow extends StatelessWidget {
                       Flexible(
                         child: Text(
                           name,
+                          maxLines: 1,
+                          softWrap: false,
                           overflow: TextOverflow.ellipsis,
                           style: t.bodyStrong.copyWith(
                             color: offline ? c.textSecondary : c.textPrimary,
@@ -401,7 +412,13 @@ class ORDeviceRow extends StatelessWidget {
                       children: [
                         if (!offline) ...[ORPresenceDot(presence: presence, size: 6), const SizedBox(width: 5)],
                         Flexible(
-                          child: Text(subtitle!, overflow: TextOverflow.ellipsis, style: t.caption),
+                          child: Text(
+                            subtitle!,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: t.caption,
+                          ),
                         ),
                       ],
                     ),

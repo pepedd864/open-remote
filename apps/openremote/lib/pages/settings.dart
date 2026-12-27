@@ -351,23 +351,28 @@ class _PhoneAppearance extends StatelessWidget {
       plainIcon: true,
       title: title,
       showChevron: true,
-      trailing: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 120),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (swatches != null) ...[
-              _ColorDot(color: swatches[current.value]!),
-              const SizedBox(width: ORSpace.sm),
-            ],
-            Flexible(
-              child: Text(
-                current.label,
-                style: t.label,
-                textAlign: TextAlign.end,
+      trailing: Flexible(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 140),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (swatches != null) ...[
+                _ColorDot(color: swatches[current.value]!),
+                const SizedBox(width: ORSpace.sm),
+              ],
+              Flexible(
+                child: Text(
+                  current.label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.label,
+                  textAlign: TextAlign.end,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
       onTap: () async {

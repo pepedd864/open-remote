@@ -105,7 +105,7 @@ class _KeyboardSectionState extends State<KeyboardSection> {
         Widget capsLockMap({required bool toWindows}) => ORListRow(
           title: toWindows ? s.macCapsLock : 'Caps Lock',
           trailing: SizedBox(
-            width: 166,
+            width: 120,
             child: Row(children: [
               Icon(Icons.arrow_forward_rounded, size: 16, color: context.or.colors.textTertiary),
               const SizedBox(width: ORSpace.sm),
@@ -308,7 +308,7 @@ class _MapRow extends StatelessWidget {
         const SizedBox(width: ORSpace.sm),
         Builder(
           builder: (anchor) => ORSelectField(
-            width: 140,
+            width: 112,
             value: current.$2,
             onTap: () => showOUPopover<void>(anchor, builder: (context) => ORMenuPanel(width: 160, entries: [
                   for (final (v, l) in options)
