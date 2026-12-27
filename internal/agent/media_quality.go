@@ -542,6 +542,7 @@ func (s *hostSession) handleQualityCommand(data []byte) error {
 				}
 				s.lastChange = time.Now()
 				s.events.send(Event{Kind: "bitrate-applied", Bitrate: s.rateBaseline})
+				s.noteConfirmedVideoRate(s.lastChange, s.rateBaseline)
 			} else {
 				captureChanging := reply.Transient ||
 					s.displayPending != nil || s.pendingVideo != nil || s.modePending != "" || s.codecChange != nil ||
@@ -975,6 +976,7 @@ func (s *hostSession) confirmManualBitrate(request hostio.QualityMessage) {
 	s.updatePath()
 	now := time.Now()
 	s.lastChange = now
+	s.noteConfirmedVideoRate(now, s.rateBaseline)
 	pc := s.activePeer.Load()
 	if entry, ok := senderPacers.Load(pc); ok {
 		ceiling, _ := s.pathBitrate(s.qualityCeiling)

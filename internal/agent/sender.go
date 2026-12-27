@@ -103,6 +103,10 @@ func (s *hostSession) updateSender(now time.Time) {
 		s.pendingVideo != nil || s.modePending != "" || s.codecChange != nil || s.displayPending != nil {
 		return
 	}
+	if s.rateConfirmed {
+		// Retry if the first keyframe request landed during a pacer cooldown.
+		s.noteConfirmedVideoRate(now, s.rateBaseline)
+	}
 	s.adaptSender(now, target, ceiling, age, stats, measured)
 }
 
@@ -113,6 +117,50 @@ func (s *hostSession) requestSenderKey(now time.Time, needed bool) {
 	if p := boundedSender(s.activePeer.Load()); p != nil && !p.allowKey(now) {
 		return
 	}
+	s.events.send(Event{Kind: "keyframe"})
+}
+
+// The encoder starts every session at a low bitrate while the path is still
+// ramping, and a 60 s GOP leaves a mostly static desktop on that tiny first
+// IDR until the viewer sends a PLI. Once the confirmed encoder rate reaches
+// the session ceiling, ask the capture worker for one fresh keyframe so the
+// viewer gets a reference picture encoded at the negotiated bitrate. A dip to
+// half the ceiling (for example the heavy-loss video budget) arms one more
+// refresh for the recovery.
+func (s *hostSession) noteConfirmedVideoRate(now time.Time, target int) {
+	if !s.connected {
+		return
+	}
+	ceiling, _ := s.pathBitrate(s.qualityCeiling)
+	if ceiling < 4_000_000 || target <= 0 {
+		return
+	}
+	if target*2 <= ceiling {
+		if !s.referenceKeyAt.IsZero() {
+			s.referenceKeyLow = true
+		}
+		return
+	}
+	if target*10 < ceiling*9 {
+		return
+	}
+	if s.referenceKeyAt.IsZero() {
+		// First climb to the ceiling.
+	} else if s.referenceKeyLow {
+		if now.Sub(s.referenceKeyAt) < 3*time.Second {
+			return
+		}
+	} else {
+		return
+	}
+	if s.multiScreen.started || s.windowRemote.mainPaused || s.captureFlow.paused || s.pendingVideo != nil {
+		return
+	}
+	if p := boundedSender(s.activePeer.Load()); p != nil && !p.allowKey(now) {
+		return
+	}
+	s.referenceKeyAt = now
+	s.referenceKeyLow = false
 	s.events.send(Event{Kind: "keyframe"})
 }
 

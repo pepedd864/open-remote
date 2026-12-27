@@ -27,9 +27,8 @@ const (
 	senderRecoveryMaxBytes    = 512 << 10
 	senderHighRateRecoveryMax = 2 << 20
 	senderHighRateThreshold   = 12_000_000
-	senderMicroBurstMaxBytes  = 256 << 10
-	senderMicroMaxSpan        = 25 * time.Millisecond
-	senderMicroMinBurstBps    = 200_000_000
+	senderMicroMinBurstBps    = 4_000_000
+	senderMicroSpeedPercent   = 125
 	senderContinuityRate      = 2_000_000
 	senderRTXQueueLimit       = 35 * time.Millisecond
 	senderPacerTick           = time.Millisecond
@@ -631,41 +630,24 @@ func (p *senderPacer) take(now time.Time) (senderPacket, bool) {
 
 // The first packet leaves immediately. Schedule subsequent packets by
 // cumulative wire bytes, without accumulating per-packet timer errors.
-// Direct wireless pictures share the frame interval with capture jitter
-// and the receiver. Keep the existing recovery schedule for key pictures.
 func (au *senderAU) packetDelay(now time.Time, p *senderPacer) time.Duration {
 	if !au.started {
 		au.firstOut = now
 		speed := max(4*int64(p.demandBps), 2*int64(p.ackBps))
-		span := time.Duration(int64(au.cost) * 8 * int64(time.Second) / speed)
-		// strategy: T1
-		if p.direct && p.wifi.Load() && !au.idr && !au.recovery && p.demandBps > 0 {
-			// Leave room for the final socket write and timer jitter. Recovery
-			// pictures retain their old deadline and large-frame burst cap.
-			// A full interval caused the next frame to queue behind the current
-			// one. Spend up to half at twice demand, less time already queued.
-			// Small streams need no extra delay below a 32 Mbps wire rate.
-			age := time.Duration(0)
-			if !au.at.IsZero() {
-				age = max(age, now.Sub(au.at))
-			}
-			speed = max(2*int64(p.demandBps), 32_000_000)
-			span = min(max(p.quarter/2, 2*p.quarter-age), time.Duration(int64(au.cost)*8*int64(time.Second)/speed))
-		} else if au.cost <= senderMicroBurstMaxBytes {
-			span = min(p.quarter, span)
-			// The serial socket writes already pace ordinary LAN pictures.
-			// Keep a size-dependent floor on the target rate, but do not
-			// speed up recovery pictures or large bursts.
-			// strategy: T3
-			if p.fastWindows && !au.idr && !au.recovery {
-				span = min(span, time.Duration(int64(au.cost)*8*int64(time.Second)/senderMicroMinBurstBps))
-			}
-		} else {
-			burstCap := max(int64(p.rate)*25/10, senderMicroMinBurstBps)
-			maxSpan := min(senderMicroMaxSpan, time.Duration(int64(au.cost)*8*int64(time.Second)/burstCap))
-			span = min(max(p.quarter, maxSpan), span)
+		// strategy: T1 / T3 (revised)
+		// The previous direct-path shortcut released each picture in a few
+		// milliseconds (up to 200 Mbps), so a 300-650 KiB keyframe hit phones
+		// and Wi-Fi receivers as one burst that overflowed their small socket
+		// buffers. Keep the direct scheduling path, but never pace a picture
+		// faster than 1.25x the current wire rate; admitted recovery pictures
+		// still fit inside senderRecoveryDeadline at that speed.
+		if p.rate > 0 {
+			speed = min(speed, max(int64(p.rate)*senderMicroSpeedPercent/100, int64(senderMicroMinBurstBps)))
 		}
-		au.span = span
+		if speed <= 0 {
+			speed = senderContinuityRate
+		}
+		au.span = time.Duration(int64(au.cost) * 8 * int64(time.Second) / speed)
 		return 0
 	}
 	return au.span*time.Duration(au.sentCost)/time.Duration(au.cost) - now.Sub(au.firstOut)

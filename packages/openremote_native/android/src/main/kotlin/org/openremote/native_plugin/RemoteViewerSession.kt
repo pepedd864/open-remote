@@ -104,6 +104,7 @@ internal class RemoteViewerSession(
     private var hdrDeadline = 0L
     private var colorDisplay: Pair<Long, Map<String, Any?>>? = null
     private var hdrCheck: Runnable? = null
+    private var keyframeRefresh: List<Runnable> = emptyList()
     private val audio = RemoteAudioPlayer()
     private val decoder: RemoteVideoDecoder
     @Volatile private var smooth = false
@@ -620,6 +621,9 @@ internal class RemoteViewerSession(
 
     private fun receive(event: Map<String, Any?>) {
         if (closed) return
+        if (event["kind"] == "state" && event["state"] == "connected") {
+            scheduleKeyframeRefresh()
+        }
         if (event["kind"] == "startup-stage" && event["stage"] == "ice_restored") {
             synchronized(outputStatsLock) { awaitingRestoredFrame = true }
         }
@@ -694,6 +698,20 @@ internal class RemoteViewerSession(
             }
         }
         emit(event)
+    }
+
+    // The host starts each session at a low GCC bitrate and its GOP is 60 s,
+    // so the first IDR is encoded at ~0.8 Mbps and a mostly static desktop
+    // never refreshes it even after the link ramps to 30 Mbps. Ask for fresh
+    // IDRs once the session is up (ramp finishes in ~1.5 s) so the picture
+    // matches the negotiated bitrate.
+    private fun scheduleKeyframeRefresh() {
+        keyframeRefresh.forEach(mainHandler::removeCallbacks)
+        keyframeRefresh = listOf(2200L, 4200L).map { delay ->
+            val action = Runnable { if (!closed) send(mapOf("kind" to "request-keyframe")) }
+            mainHandler.postDelayed(action, delay)
+            action
+        }
     }
 
     internal fun attachHdr(view: RemoteHdrSurface, surface: android.view.Surface) {
@@ -991,7 +1009,7 @@ internal class RemoteViewerSession(
         val kind = value["kind"] as? String ?: return
         if (kind in setOf("multiscreen-set", "quality-set", "video-format-set", "video-codec-set", "display-mode-set", "session-set", "cursor-stream",
                 "display-set", "display-add", "display-remove", "display-config", "display-primary", "display-confirm", "display-retry", "unlock-request",
-                "window-list-request", "window-open", "window-close", "window-resize", "window-focus", "window-keyframe", "window-main-pause",
+                "window-list-request", "window-open", "window-close", "window-resize", "window-focus", "window-keyframe", "window-main-pause", "request-keyframe",
                 "gamepad-connect", "gamepad-state", "gamepad-disconnect")) {
             send(value)
         }
@@ -1152,6 +1170,8 @@ internal class RemoteViewerSession(
         if (closed) return
         stopMicrophone()
         closed = true
+        keyframeRefresh.forEach(mainHandler::removeCallbacks)
+        keyframeRefresh = emptyList()
         runCatching { unregisterNetwork?.invoke() }
         unregisterNetwork = null
         hdrCheck?.let(mainHandler::removeCallbacks)
