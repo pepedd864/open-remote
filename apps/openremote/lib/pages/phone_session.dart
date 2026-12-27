@@ -29,6 +29,7 @@ import '../ui_refresh.dart';
 import '../virtual_keys.dart';
 import '../strings.dart';
 import 'keyboard_settings.dart';
+import 'session/screen_fit.dart';
 import 'session/session_displays.dart';
 import 'session/session_windows.dart';
 import 'session/session_multiscreen.dart';
@@ -768,16 +769,23 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
         _vkTabY = y.toDouble().clamp(0.0, 1.0);
       }
     }
-    // Older preferences stored the resolution and bitrate in one preset.
-    final (legacyLimit, legacyBitrate) = switch (options['quality']) {
-      'smooth' => (const Size(1280, 720), 2),
-      'std' => (const Size(1920, 1080), 5),
-      'hd' => (const Size(2560, 1600), 8),
-      'ultra' => (const Size(3840, 2400), 14),
-      'orig' => (RemoteStats.original, defaultSessionBitrate ~/ 1000000),
-      _ => (null, null),
+    // Older preferences stored the resolution and bitrate in one preset. Keep
+    // the bitrate choice, but let the stream resolution follow the host's
+    // display (Auto) the first time this version loads old preferences: a
+    // legacy "std" 1920×1080 cap silently downscaled larger virtual displays
+    // and made text blurry on 2640×1200 phones.
+    final streamLimitV2 = options['streamLimitV2'] == true;
+    final legacyBitrate = switch (options['quality']) {
+      'smooth' => 2,
+      'std' => 5,
+      'hd' => 8,
+      'ultra' => 14,
+      'orig' => defaultSessionBitrate ~/ 1000000,
+      _ => null,
     };
-    _m.streamLimit = readStreamResolution(options['streamLimit'] ?? legacyLimit);
+    _m.streamLimit = streamLimitV2
+        ? readStreamResolution(options['streamLimit'])
+        : null;
     if (options['smooth'] case final bool smooth) _m.smooth = smooth;
     final bitrate = options.containsKey('bitrateMbps')
         ? options['bitrateMbps']
@@ -792,6 +800,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _lastNativeTouch = _m.nativeTouch;
     _lastDrawCursorLocally = _m.drawCursorLocally;
     _lastVideoSettings = (_m.streamLimit, _m.bitrateMbps);
+    if (!streamLimitV2) _savePreferences();
   }
 
   void _savePreferences() {
@@ -812,6 +821,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
         'toolbarVisibility': _m.toolbarVisibility,
         if (_m.streamLimit case final limit?)
           'streamLimit': [limit.width.toInt(), limit.height.toInt()],
+        'streamLimitV2': true,
         'bitrateMbps': _m.bitrateMbps,
         'virtualKeys': {
           'layout': _vkLayoutId,
