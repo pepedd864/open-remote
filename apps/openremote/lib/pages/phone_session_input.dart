@@ -329,10 +329,16 @@ extension _SessionInput on _PhoneSessionPageState {
         ? video.width / video.height
         : 1.6;
     // Fit the image to the keyboard-free height, then clip it to the viewport.
-    final fitHeight = viewport.height + coveredHeight;
-    final w = viewport.width.clamp(0.0, fitHeight * aspect);
-    final h = w / aspect;
-    return Rect.fromCenter(center: viewport.center, width: w, height: h);
+    // Never upscale by default: stream pixels stay 1:1 on the phone's physical
+    // panel so small desktop text is sharp (pinch-zoom can still enlarge it).
+    final streamPixels = _videoSize ?? _held?.pictureSize ?? video;
+    return fitPhoneScreenRect(
+      viewport: viewport,
+      coveredHeight: coveredHeight,
+      aspect: aspect,
+      streamPixels: streamPixels,
+      devicePixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
+    );
   }
 
   Rect _pictureAt(Rect base, double zoom, Offset pan) => Rect.fromCenter(
