@@ -3,11 +3,16 @@
 // See LICENSE and NOTICE (GPLv3 section 7(b) attribution). No warranty.
 // Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_app/pages/phone_session.dart';
+import 'package:openremote_app/pages/session/network_overlay.dart';
+import 'package:openremote_app/pages/session/remote_models.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -303,7 +308,7 @@ void main() {
   );
 
   testWidgets(
-    'turning off avoidObstructions expands picture to both edges while keeping right dock safe',
+    'turning off avoidObstructions goes edge to edge with dock and panel flush to the right edge',
     (tester) async {
       await pumpSession(
         tester,
@@ -333,8 +338,121 @@ void main() {
       expect(viewport.right, landscapePhone.width);
       expect(viewport.top, 0);
       expect(viewport.bottom, landscapePhone.height);
-      // Right dock stays inside the right safe area so Dynamic Island never covers it.
-      expect(dock.right, landscapePhone.width - 59);
+      // The dock hugs the physical right edge instead of leaving a cutout strip.
+      expect(dock.right, landscapePhone.width);
+      expect(dock.right - dock.left, closeTo(dock.height / 5, 0.5));
+
+      // The side panel (still open from the toggle flow) also hugs the right
+      // edge beside the dock.
+      final panel = tester.getRect(
+        find.byKey(const ValueKey('operations-side')),
+      );
+      expect(panel.right, dock.left);
+      expect(panel.top, 0);
+      expect(panel.bottom, landscapePhone.height);
+    },
+  );
+
+  testWidgets(
+    'edge to edge on a phone keeps the full-height dock flush with the right edge',
+    (tester) async {
+      const phone = Size(590, 330);
+      await pumpSession(
+        tester,
+        size: phone,
+        viewPadding: const FakeViewPadding(right: 48),
+        landscape: true,
+      );
+      // Avoidance ON: the dock stops short of the right cutout.
+      expect(tester.getRect(find.byType(ORSessionDock)).right, phone.width - 48);
+
+      await toggleAvoidObstructionsViaUi(tester);
+      final dock = tester.getRect(find.byType(ORSessionDock));
+      expect(dock.right, phone.width);
+      expect(dock.top, 0);
+      expect(dock.bottom, phone.height);
+      expect(dock.width, closeTo(phone.height / 5, 0.5));
+    },
+  );
+
+testWidgets(
+    'edge to edge live session pins dock and HUD to the screen edges on either landscape flip',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const remote = RemoteTarget(
+        server: 'https://remote.example.com',
+        token: 'test',
+        source: 'source',
+        target: 'target',
+        platform: 'windows',
+      );
+      final optionsKey =
+          'session.host.phone.${jsonEncode([remote.server, 'device', remote.target])}.options';
+      SharedPreferences.setMockInitialValues({
+        optionsKey: jsonEncode({'avoidObstructions': false, 'stats': true}),
+      });
+      tester.view.physicalSize = landscapePhone;
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewPadding = const FakeViewPadding(left: 44);
+      tester.view.padding = const FakeViewPadding(left: 44);
+      addTearDown(tester.view.reset);
+
+      const channel = MethodChannel('openremote_native/remote');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'viewerStart') {
+          return {'id': 'edge-to-edge', 'textureId': 1};
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ORTheme.build(brightness: Brightness.dark),
+          home: const PhoneSessionPage(
+            deviceName: 'Edge Test',
+            landscape: true,
+            remote: remote,
+          ),
+        ),
+      );
+      await tester.pump();
+      for (final event in [
+        {'kind': 'accepted', 'mode': 'control'},
+        {'kind': 'video-size', 'width': 1920, 'height': 1080},
+      ]) {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('viewerEvent', {'id': 'edge-to-edge', 'event': event}),
+          ),
+          (_) {},
+        );
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      final viewport = tester.getRect(
+        find.byKey(const ValueKey('phone-session-viewport')),
+      );
+      expect(viewport, Rect.fromLTWH(0, 0, landscapePhone.width, landscapePhone.height));
+      expect(tester.getRect(find.byType(ORSessionDock)).right, landscapePhone.width);
+      final hud = tester.getRect(find.byType(SessionNetworkOverlay));
+      expect(hud.left, 0);
+      expect(hud.top, 0);
+
+      // Flip 180°: the cutout moves to the right; both stay flush.
+      tester.view.viewPadding = const FakeViewPadding(right: 48);
+      tester.view.padding = const FakeViewPadding(right: 48);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(ORSessionDock)).right, landscapePhone.width);
+      final flipped = tester.getRect(find.byType(SessionNetworkOverlay));
+      expect(flipped.left, 0);
+      expect(flipped.top, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
