@@ -41,17 +41,24 @@ extension _SessionStage on _PhoneSessionPageState {
     final media = MediaQuery.of(context);
     final pad = media.padding;
     final viewPad = media.viewPadding;
-    final rawSafe = EdgeInsets.fromLTRB(
-      math.max(viewPad.left, pad.left),
-      math.max(viewPad.top, pad.top),
-      math.max(viewPad.right, pad.right),
-      math.max(viewPad.bottom, pad.bottom),
-    );
+    // Cutout insets only apply when the user keeps obstruction avoidance on.
+    // With it off the session runs edge to edge, so the dock, side panel,
+    // HUD and overlay must hug the physical screen edges instead of leaving
+    // an empty strip beside a notch, punch-hole or gesture area.
+    final avoidObstructions = _m.avoidObstructions;
+    final rawSafe = !avoidObstructions
+        ? EdgeInsets.zero
+        : EdgeInsets.fromLTRB(
+            math.max(viewPad.left, pad.left),
+            math.max(viewPad.top, pad.top),
+            math.max(viewPad.right, pad.right),
+            math.max(viewPad.bottom, pad.bottom),
+          );
     final viewportInset = sessionObstructionInsets(
       padding: pad,
       viewPadding: viewPad,
       landscape: landscape,
-      avoidObstructions: _m.avoidObstructions,
+      avoidObstructions: avoidObstructions,
     );
     // Keep landscape right dock and side panel inside the right safe area so
     // notches, Dynamic Island and punch-holes never cover interactive buttons.
@@ -168,6 +175,7 @@ extension _SessionStage on _PhoneSessionPageState {
               ? EdgeInsets.fromLTRB(rawSafe.left, rawSafe.top, dockRight + dockWidth, 0)
               : EdgeInsets.fromLTRB(rawSafe.left, rawSafe.top, rawSafe.right, 0),
           handleInset: EdgeInsets.fromLTRB(rawSafe.left, rawSafe.top, dockRight, 0),
+          hudMargin: avoidObstructions ? ORSpace.md : 0.0,
           toolbarVisible: visible,
           showShortcutKeys: showShortcutKeys,
           coveredHeight: coveredHeight,
@@ -338,6 +346,7 @@ extension _SessionStage on _PhoneSessionPageState {
     EdgeInsets overlayInset = EdgeInsets.zero,
     EdgeInsets keysInset = EdgeInsets.zero,
     EdgeInsets handleInset = EdgeInsets.zero,
+    double hudMargin = ORSpace.md,
     required bool toolbarVisible,
     required bool showShortcutKeys,
     required double coveredHeight,
@@ -675,8 +684,8 @@ extension _SessionStage on _PhoneSessionPageState {
                 ),
               if (_m.stats && !_inPip && (_sessionReady || _recoveringPicture))
                 Positioned(
-                  left: leftOverlay + ORSpace.md,
-                  top: topOverlay + ORSpace.md,
+                  left: leftOverlay + hudMargin,
+                  top: topOverlay + hudMargin,
                   child: SessionNetworkOverlay(
                     picture: _statsPicture,
                     stats: _live
