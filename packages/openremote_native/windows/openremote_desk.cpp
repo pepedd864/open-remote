@@ -288,6 +288,8 @@ int wmain(int argc, wchar_t** argv) {
   DeskLog("connected, input desktop " + InputDesktopName());
   pipe->Json({{V("kind"), V("desk-capabilities")},
               {V("protocol"), EncodableValue(2)}, {V("control"), EncodableValue(control)},
+              {V("streamCapsVersion"), EncodableValue(1)},
+              {V("streamEncoderProbe"), EncodableValue(true)},
               {V("nativeTouch"), EncodableValue(RemoteInput::NativeTouchSupported())},
               {V("displayTarget"), EncodableValue(true)}, {V("displaySwitch"), EncodableValue(true)},
               {V("sessionUnlock"), EncodableValue(unlock)}, {V("av1"), EncodableValue(true)},
@@ -304,6 +306,7 @@ int wmain(int argc, wchar_t** argv) {
   InputThread input(pipe);
   std::shared_ptr<ScreenStreamer> streamer;
   int active_capture_id = 0;
+  StreamEncoderProbe stream_probe;
   auto multiscreen = std::make_unique<MultiScreenCapture>();
   // Tells the app which desktop is up (it shows "locked" to the viewer).
   std::atomic<bool> done{false};
@@ -338,7 +341,12 @@ int wmain(int argc, wchar_t** argv) {
       continue;
     }
     if (what != "input") DeskLog("command " + what);
-    if (what == "start") {
+    if (what == "stream-probe" && streamer) {
+      std::weak_ptr<Pipe> destination = pipe;
+      stream_probe.Start(*command, streamer->encoder_telemetry(), [destination](const EncodableMap& reply) {
+        if (auto connection = destination.lock()) connection->Json(reply);
+      });
+    } else if (what == "start") {
       if (streamer) streamer->Stop();
       CaptureFormat format;
       format.limit_width = static_cast<int>(json::Num(*command, "limitWidth", 1920));
@@ -346,6 +354,7 @@ int wmain(int argc, wchar_t** argv) {
       format.fps = static_cast<int>(json::Num(*command, "fps", 30));
       format.bitrate = static_cast<int>(json::Num(*command, "bitrate", 2000000));
       format.hevc = json::Bool(*command, "hevc");
+      format.native_pixels = json::Bool(*command, "nativePixels");
       format.av1 = json::Bool(*command, "av1");
       format.encoder = json::Str(*command, "encoder");
       const auto color = json::Num(*command, "color");

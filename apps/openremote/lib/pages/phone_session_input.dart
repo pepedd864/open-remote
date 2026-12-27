@@ -335,32 +335,42 @@ extension _SessionInput on _PhoneSessionPageState {
     return Rect.fromCenter(center: viewport.center, width: w, height: h);
   }
 
-  Rect _pictureAt(Rect base, double zoom, Offset pan) => Rect.fromCenter(
-    center: base.center + pan,
-    width: base.width * zoom,
-    height: base.height * zoom,
-  );
+  Rect _pictureAt(Rect base, double zoom, Offset pan, [Rect? stage]) {
+    final w = base.width * zoom;
+    final h = base.height * zoom;
+    var cx = base.center.dx;
+    var cy = base.center.dy;
+    if (stage != null && !stage.isEmpty && zoom > 1.0) {
+      final dxGap = stage.width - base.width;
+      final tx = dxGap > 0.5 ? ((w - base.width) / dxGap).clamp(0.0, 1.0) : 1.0;
+      cx = base.center.dx + (stage.center.dx - base.center.dx) * tx;
+      final dyGap = stage.height - base.height;
+      final ty = dyGap > 0.5 ? ((h - base.height) / dyGap).clamp(0.0, 1.0) : 1.0;
+      cy = base.center.dy + (stage.center.dy - base.center.dy) * ty;
+    }
+    return Rect.fromCenter(center: Offset(cx, cy) + pan, width: w, height: h);
+  }
 
-  Offset _clampPan(Offset pan, Rect viewport, Rect base, double zoom) {
-    final picture = _pictureAt(base, zoom, Offset.zero);
+  Offset _clampPan(
+    Offset pan,
+    Rect viewport,
+    Rect base,
+    double zoom, [
+    Rect? stage,
+  ]) {
+    final picture = _pictureAt(base, zoom, Offset.zero, stage);
+    final minDx = math.min(0.0, viewport.right - picture.right);
+    final maxDx = math.max(0.0, viewport.left - picture.left);
+    final minDy = math.min(0.0, viewport.bottom - picture.bottom);
+    final maxDy = math.max(0.0, viewport.top - picture.top);
     return Offset(
-      picture.width <= viewport.width
-          ? 0
-          : pan.dx.clamp(
-              viewport.right - picture.right,
-              viewport.left - picture.left,
-            ),
-      picture.height <= viewport.height
-          ? 0
-          : pan.dy.clamp(
-              viewport.bottom - picture.bottom,
-              viewport.top - picture.top,
-            ),
+      picture.width <= viewport.width ? 0 : pan.dx.clamp(minDx, maxDx),
+      picture.height <= viewport.height ? 0 : pan.dy.clamp(minDy, maxDy),
     );
   }
 
-  Offset _panToRevealCursor(Rect viewport, Rect base) {
-    final picture = _pictureAt(base, _zoom, _pan);
+  Offset _panToRevealCursor(Rect viewport, Rect base, [Rect? stage]) {
+    final picture = _pictureAt(base, _zoom, _pan, stage);
     final position =
         picture.topLeft +
         Offset(_m.cursor.dx * picture.width, _m.cursor.dy * picture.height);
@@ -371,7 +381,7 @@ extension _SessionInput on _PhoneSessionPageState {
       position.dx.clamp(visible.left, visible.right) - position.dx,
       position.dy.clamp(visible.top, visible.bottom) - position.dy,
     );
-    return _clampPan(_pan + shift, viewport, base, _zoom);
+    return _clampPan(_pan + shift, viewport, base, _zoom, stage);
   }
 
   Offset _stageToRemote(Offset localPos, Rect screen) {
@@ -388,7 +398,12 @@ extension _SessionInput on _PhoneSessionPageState {
     );
   }
 
-  void _moveCursorByPixels(Offset delta, Rect viewport, Rect base) {
+  void _moveCursorByPixels(
+    Offset delta,
+    Rect viewport,
+    Rect base, [
+    Rect? stage,
+  ]) {
     if (base.isEmpty) return;
     const sensitivity = 1.4;
     if (_useRelativeHostMouse) {
@@ -407,7 +422,7 @@ extension _SessionInput on _PhoneSessionPageState {
         delta.dy * sensitivity / (base.height * _zoom),
       ),
     );
-    final nextPan = _panToRevealCursor(viewport, base);
+    final nextPan = _panToRevealCursor(viewport, base, stage);
     if (nextPan != _pan) _setState(() => _pan = nextPan);
     _sendMove(_m.cursor);
   }
@@ -535,7 +550,7 @@ extension _SessionInput on _PhoneSessionPageState {
         );
         _m.cursor = next;
         if (!base.isEmpty && !viewport.isEmpty) {
-          final nextPan = _panToRevealCursor(viewport, base);
+          final nextPan = _panToRevealCursor(viewport, base, _lastStageRect);
           if (nextPan != _pan) _setState(() => _pan = nextPan);
         }
         _sendMove(next);

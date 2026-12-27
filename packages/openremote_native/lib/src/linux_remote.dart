@@ -753,6 +753,7 @@ class _LinuxChannel extends MethodChannel {
         s.audio = info['audio'] == true;
         s.command({
           'token': a['token'],
+          'takeoverApproval': true,
           'device': {
             'id': a['device'],
             'name': a['name'],

@@ -403,7 +403,9 @@ void HostSession::ChangeFormat(const EncodableMap& event, bool allow_cadence) {
   const int height = static_cast<int>(json::Num(event, "limitHeight"));
   const int fps = static_cast<int>(json::Num(event, "fps"));
   // A high-rate UHD request can exceed the encoder's hardware capabilities.
-  const bool restore_on_failure = automatic || ((std::max)(width, height) >= 3840 && (std::min)(width, height) >= 2160 && fps >= 120);
+  const bool native_pixels = json::Bool(event, "nativePixels") && format_.hevc && !format_.color && !format_.av1;
+  const bool restore_on_failure = automatic || native_pixels || previous.native_pixels ||
+      ((std::max)(width, height) >= 3840 && (std::min)(width, height) >= 2160 && fps >= 120);
   std::weak_ptr<HostSession> weak = shared_from_this();
   if (allow_cadence && automatic && width == previous.limit_width && height == previous.limit_height &&
       streamer_->SupportsVideoCadence()) {
@@ -425,6 +427,7 @@ void HostSession::ChangeFormat(const EncodableMap& event, bool allow_cadence) {
     });
     return;
   }
+  format_.native_pixels = native_pixels;
   format_.limit_width = width;
   format_.limit_height = height;
   format_.fps = fps;

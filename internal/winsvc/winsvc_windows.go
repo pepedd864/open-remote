@@ -159,7 +159,7 @@ func Main(ctx context.Context, args []string) error {
 			return fmt.Errorf("the virtual display driver is not installed")
 		}
 		if len(args) >= 2 && args[1] == "off" {
-			return setVirtualDisplay(false, 0, 0, 1, nil)
+			return setVirtualDisplay(false, 0, 0, 1, nil, "")
 		}
 		width, height, count := 2560, 1440, 1
 		if len(args) >= 3 {
@@ -177,7 +177,7 @@ func Main(ctx context.Context, args []string) error {
 			}
 			count = c
 		}
-		return setVirtualDisplay(true, width, height, count, nil)
+		return setVirtualDisplay(true, width, height, count, nil, "")
 	case "serve":
 		// In the foreground (debugging, as SYSTEM via psexec).
 		return serve(ctx, nil)
@@ -501,7 +501,7 @@ func serve(ctx context.Context, ready chan struct{}) error {
 		return err
 	}
 	if VirtualDisplayInstalled() && !VirtualDisplayEnabled() {
-		_ = writeVDDSettings(1920, 1080, 1, nil)
+		_ = writeVDDSettings(1920, 1080, 1, nil, "")
 	}
 	// The resident transport must be the same build as this protected
 	// service, even for a portable installation with a separate image.
@@ -643,7 +643,7 @@ func (b *broker) dispatch(ctx context.Context, c caller, msg envelope) Reply {
 		if !VirtualDisplayInstalled() && !(r.Display == "off" && vddRecord()) {
 			return Reply{Code: "display_not_ready", Error: "the virtual display driver is not ready"}
 		}
-		if err := setVirtualDisplay(r.Display == "on", r.Width, r.Height, max(1, r.Count), r.Modes); err != nil {
+		if err := setVirtualDisplay(r.Display == "on", r.Width, r.Height, max(1, r.Count), r.Modes, r.GPU); err != nil {
 			return Reply{Code: "display_change_failed", Error: err.Error()}
 		}
 		return Reply{}

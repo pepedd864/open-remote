@@ -456,7 +456,10 @@ class SessionControl {
         return {'fullScreen': want ?? !OpenRemoteNative.fullScreen.value};
       case 'session.bitrate':
         final bps = args['bps'];
-        if (bps != null && (bps is! num || bps < 100000)) throw CtlError('码率至少 100000 bps，或 auto');
+        if (bps != null &&
+            (bps is! num || !bps.isFinite || bps < minSessionBitrate || bps > maxSessionBitrate)) {
+          throw CtlError('码率须在 $minSessionBitrate 到 $maxSessionBitrate bps 之间，或使用 auto');
+        }
         final value = bps is num ? bps.toInt() : null;
         _streaming(s);
         if (args['confirm'] == true) {
@@ -690,6 +693,8 @@ class SessionControl {
       'size': _size(s.size),
       'native': _size(s.native),
       'limit': _size(s.limit),
+      if (s.streamModes != null) 'streamModes': writeStreamModes(s.streamModes),
+      if (s.streamBlocks.isNotEmpty) 'streamBlocks': writeStreamBlocks(s.streamBlocks),
       'targetFps': s.targetFps,
       'bitrate': s.bitrate,
       'mode': s.mode,

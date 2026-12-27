@@ -20,6 +20,7 @@ part 'strings_terminal.dart';
 class S {
   const S._(this._zh);
   final bool _zh;
+  bool get isZh => _zh;
 
   static S of(BuildContext context) =>
       S._(Localizations.localeOf(context).languageCode == 'zh');
@@ -47,10 +48,6 @@ class S {
   String said(String raw) => reason(raw) ?? operationFailed;
 
   String get appName => _t('开源远控', 'Open Remote');
-  String lanShareApps(String name) => _t(
-    '允许「$name」读取本机的应用名称列表？',
-    'Share the names of installed apps with $name?',
-  );
   String get lanTerminalHint => _t(
     '接受后，对方可以使用当前用户身份执行命令，并查看这台配对设备的终端历史。',
     'This device can run commands as the current user and view its own terminal history.',
@@ -60,6 +57,10 @@ class S {
     'Accepting ends the current LAN session before connecting this device. Denying keeps the current session.',
   );
   String get lanInUse => _t('局域网会话', 'LAN session');
+  String get accountReplaceHint => _t(
+    '接受后，当前远控连接将断开，改由这台同账号设备连接。拒绝或超时会保留原连接。',
+    'Accepting ends the current session and connects this device on your account. Declining or waiting keeps the current session.',
+  );
   String get lanReplace =>
       _t('连接后将断开当前局域网会话。', 'Connecting will end the current LAN session.');
   String get lanOccupied => _t(
@@ -146,6 +147,31 @@ class S {
   String get serverSetupHint => _t('未配置 · 去配置', 'Not set · Set up');
   String get lanCompare => _t('核对配对码', 'Compare codes');
   String get lanSearching => _t('正在搜索附近的设备…', 'Searching for nearby devices…');
+  String get macPairingService => _t('局域网无人值守', 'Unattended LAN access');
+  String get macPairingHint => _t(
+    '由本机服务保管配对密钥，避免启动时等待钥匙串授权',
+    'Use a local service to avoid keychain prompts at startup.',
+  );
+  String get macPairingInstall => _t(
+    '安装需要管理员允许，系统可能要求读取一次现有配对密钥。服务会在本机保存一份仅 root 可读的副本，保留钥匙串原件和现有配对。下次启动应用后生效。若要在登录 Mac 后自动待连，请在「设置 → 通用」打开「开机自启动」。',
+    'Installation requires administrator approval and may prompt once for your pairing key. The service saves a local copy readable only by root. The keychain original and pairings stay intact. Applies on next launch. To accept connections automatically after you sign in to your Mac, enable Launch at login in Settings → General.',
+  );
+  String get macPairingRestore => _t(
+    '先验证钥匙串中的原密钥。下次启动改回钥匙串，可能需要再次授权。服务与副本仍保留。',
+    'Verify the original key and use the keychain on next launch. Prompts may return. The service and its copy remain installed.',
+  );
+  String get macPairingAdmin => _t('安装局域网配对密钥服务', 'Install the LAN pairing service');
+  String get macPairingEnable => _t('启用', 'Enable');
+  String get macPairingRestoreButton => _t('改回钥匙串', 'Use keychain');
+  String get macPairingSaved => _t('已保存，下次启动生效', 'Saved. Takes effect on next launch.');
+  String get macPairingFailed => _t(
+    '未切换存储方式，请检查服务和钥匙串授权',
+    'Storage unchanged. Check the service and keychain access.',
+  );
+  String get macPairingUnavailable => _t(
+    '配对服务暂不可用，正在自动重试。也可手动改回钥匙串。',
+    'Pairing service unavailable. Retrying automatically. You can also switch back to the keychain.',
+  );
   String get lanSearchHint => _t(
     '请在同一局域网的被控端打开开源远控',
     'Open OpenRemote on the host',
@@ -223,6 +249,18 @@ class S {
     '配对即授权远控、读写文件和使用终端',
     'Grants control, file & terminal access',
   );
+  String get lanPairApprovalHint => _t(
+    '远控、读写文件和使用终端前需本机确认',
+    'Confirm control, files and terminal access here',
+  );
+  String get lanToolsApprovalHint => _t(
+    '查看应用列表、关机和重启也需确认',
+    'Also confirm app listing, shutdown and restart',
+  );
+  String get lanToolsHint => _t(
+    '还可查看应用列表、关机和重启',
+    'Can list apps, shut down and restart',
+  );
   String get lanSharingHint => _t(
     '同时共享设备信息和壁纸预览',
     'Shares device info & wallpaper preview',
@@ -251,19 +289,15 @@ class S {
   String get streamBandwidthDropped =>
       _t('串流码率持续偏低', 'Streaming bitrate stayed low');
   String get streamStallDetails => _t(
-    '已记录异常指标，可保存诊断文件发给我们',
-    'Stream metrics for this issue are ready. Save the report to share it with us.',
+    '已记录异常指标，可分享脱敏日志排查问题',
+    'Stream metrics recorded. Share sanitized logs to help troubleshoot.',
   );
-  String get saveStreamDiagnostics => _t('保存诊断', 'Save diagnostics');
-  String get savingStreamDiagnostics => _t('正在保存…', 'Saving…');
-  String get streamDiagnosticsFailed =>
-      _t('诊断文件保存失败，可以重试。', 'Couldn’t save the report. You can try again.');
-  String streamDiagnosticsSaved(String location) =>
-      _t('诊断已保存\n$location', 'Diagnostics saved\n$location');
-  String streamDiagnosticsInFiles(String name) => _t(
-    '文件 → 我的 iPhone 或 iPad → Open Remote → Diagnostics\n$name',
-    'Files → On My iPhone or iPad → Open Remote → Diagnostics\n$name',
-  );
+  String get shareLogs => _t('分享日志', 'Share logs');
+  String get sharingLogs => _t('正在准备日志…', 'Preparing logs…');
+  String get shareLogsFailed =>
+      _t('日志分享失败，可以重试。', 'Couldn’t share logs. You can try again.');
+  String logsExported(String name) =>
+      _t('日志已导出\n$name', 'Logs exported\n$name');
   String get settings => _t('设置', 'Settings');
   String get me => _t('我的', 'Me');
   String get online => _t('在线', 'Online');
@@ -446,17 +480,26 @@ class S {
   String get moreTools => _t('更多工具', 'More tools');
   String get reorderTools => _t('调整顺序', 'Reorder tools');
   String get toolOrderSaveFailed => _t('无法保存工具顺序', 'Could not save the tool order.');
-  String get wakeDevice => _t('远程开机', 'Wake device');
+  String wakeDevice(ORDevicePlatform target) =>
+      _t(target == ORDevicePlatform.macos ? '远程唤醒' : '远程开机', 'Wake device');
   String get restartDevice => _t('重启', 'Restart');
   String get shutdownDevice => _t('关机', 'Shut down');
   String get deviceToolUnavailable => _t('此设备暂不可用', 'Unavailable for this device');
-  String incomingPortMapping(String from, int port) =>
-      _t('$from 请求访问本机的 TCP 端口 $port。', '$from requests access to TCP port $port on this computer.');
-  String incomingPowerTool(String from, String action) =>
-      _t('$from 请求在本机执行「$action」。请先保存工作。', '$from requests “$action” on this computer. Save your work first.');
   String requestPowerTool(String device, String action) =>
-      _t('向 $device 发送「$action」请求，目标设备确认后执行。', 'Request “$action” on $device. The target device must approve.');
-  String get waitingDeviceTool => _t('等待目标设备确认…', 'Waiting for the target device to approve…');
+      _t('「$device」将$action，未保存的工作可能会丢失。', '$action “$device”? Unsaved work may be lost.');
+  String incomingPowerTool(String name, String action) => _t(
+    '「$name」请求将本机$action，未保存的工作可能会丢失。',
+    '“$name” wants to ${action.toLowerCase()} this computer. Unsaved work may be lost.',
+  );
+  String incomingPortMapping(String name, int port) => _t(
+    '允许「$name」访问本机 TCP 端口 $port？映射最长保留 30 分钟。',
+    'Allow “$name” to access TCP port $port on this computer for up to 30 minutes?',
+  );
+  String lanShareApps(String name) => _t(
+    '允许「$name」查看本机已安装的应用列表？',
+    'Allow “$name” to view the list of apps installed on this computer?',
+  );
+  String get waitingDeviceTool => _t('正在发送指令…', 'Sending command…');
   String get sendingWake => _t('正在发送唤醒请求…', 'Sending the wake request…');
   String get wakePacketSent => _t('唤醒包已发出，等待设备上线', 'Wake packet sent. Waiting for the device to come online.');
   String get deviceToolSent => _t('目标设备已提交电源操作', 'The target submitted the power operation.');
@@ -476,7 +519,7 @@ class S {
   String get portMappingAuto => _t('自动分配', 'Automatic');
   String get portMappingEnabled => _t('已启用', 'Enabled');
   String get portMappingDisabled => _t('已停用', 'Disabled');
-  String get portMappingStarting => _t('等待确认', 'Awaiting approval');
+  String get portMappingStarting => _t('正在启用', 'Starting');
   String get portMappingStopping => _t('正在停止', 'Stopping');
   String get portMappingFailed => _t('启用失败', 'Could not enable');
   String get portMappingEnable => _t('启用映射', 'Enable mapping');
@@ -485,7 +528,7 @@ class S {
   String get portMappingEnded => _t('映射已结束，可以重新启用。', 'The mapping ended. You can enable it again.');
   String get portMappingReadFailed => _t('无法读取映射规则', 'Could not load the mapping rules.');
   String get portMappingWriteFailed => _t('无法保存映射规则', 'Could not save the mapping rules.');
-  String get portMappingLifetime => _t('启用时需要目标设备确认。关闭窗口或满 30 分钟后停止，规则会保留。', 'The target device must approve each activation. Mappings stop when you close this window or after 30 minutes. Rules are saved.');
+  String get portMappingLifetime => _t('关闭窗口或满 30 分钟后停止映射，规则会保留。', 'Mappings stop when you close this window or after 30 minutes. Rules are saved.');
   String get more => _t('更多', 'More');
   String get quickLaunch => _t('快速启动', 'Quick launch');
   String get quickLaunchAddTitle => _t('选择要添加的快速启动应用', 'Choose apps to add');
@@ -883,7 +926,10 @@ class S {
     'Allow Open Remote in Login Items in System Settings.',
   );
   String get macLoginUnsupported => _t('需要 macOS 13 或更新版本。', 'Requires macOS 13 or later.');
-  String get macLoginUnavailable => _t('系统无法找到开源远控登录项。', 'macOS could not find the Open Remote login item.');
+  String get macLoginUnavailable => _t(
+    '系统暂未找到登录项，打开开关可尝试注册。',
+    'No login item was found. Turn this on to try registering it.',
+  );
   String get macKeepAwake => _t('让这台 Mac 保持唤醒', 'Keep this Mac awake');
   String get macKeepAwakeHint => _t(
     '空闲时保持本机可远程访问，屏幕仍可按系统设置熄灭。',
@@ -943,6 +989,22 @@ class S {
   String get savePath => _t('文件接收位置', 'Download folder');
   String get change => _t('更改', 'Change');
   String get accessPassword => _t('固定访问密码', 'Fixed access password');
+  String get requireApproval => _t(
+    '被控前需要本机确认',
+    'Ask before allowing remote access',
+  );
+  String get approvalScope => _t(
+    '每次连接桌面、文件或终端，以及请求关机、重启、端口映射或通过局域网查看应用列表时，都需在本机确认。',
+    'Confirm each desktop, file or terminal connection, shutdown, restart, port mapping and LAN app list request on this computer.',
+  );
+  String get approvalNotSaved => _t(
+    '本次运行已开启确认，重启后可能失效。请重试并确认保存成功。',
+    'Approval is on for now but may be off after a restart. Retry to save it.',
+  );
+  String get approvalStillRequired => _t(
+    '未能关闭确认，新的远程请求仍需本机确认。',
+    'Approval could not be turned off. New requests still need confirmation here.',
+  );
   String get privacyScreen =>
       _t('被控时启用防窥模式', 'Privacy screen while controlled');
   String get lockOnEnd => _t('远控结束后自动锁屏', 'Lock when session ends');
@@ -998,8 +1060,10 @@ class S {
   String get waitingApproval =>
       _t('等待对方接受', 'Waiting for the other side to accept');
   String get remoteFailed => _t('连接失败', 'Connection failed');
-  String get connectionDetail => _t('详情', 'Details');
-  String get connectionDetailTitle => _t('连接详情', 'Connection details');
+  String get copyConnectionDiagnostics =>
+      _t('复制连接诊断', 'Copy connection diagnostics');
+  String get connectionDiagnosticsCopied =>
+      _t('已复制连接诊断', 'Connection diagnostics copied');
   String waitingForDevice(String name) =>
       _t('等待 $name 同意…', 'Waiting for $name to accept…');
   String get exitSession => _t('退出', 'Exit');
@@ -1165,6 +1229,13 @@ class S {
   String get encoder => _t('编码器', 'Encoder');
   String get capture => _t('采集方式', 'Capture');
   String get decoder => _t('本机解码', 'Decoder');
+  String get displayMode => _t('显示模式', 'Display');
+  String get refreshRate => _t('屏幕刷新率', 'Refresh rate');
+  String refreshRateNominal(int hz) => _t('上限 $hz Hz', 'max $hz Hz');
+  String get nativeDisplayActive => _t('原生渲染', 'Native');
+  String get compatibilityDisplayShort => _t('兼容显示', 'Compat display');
+  String get compatibilityDisplayFallback =>
+      _t('兼容显示（已回退）', 'Compatibility (fallback)');
   String get frameLatency => _t('帧延迟', 'Frame latency');
   String get frameLatencySender => _t('发送', 'send ');
   String get frameLatencyReceive => _t('接收处理', 'receive ');
@@ -1259,6 +1330,11 @@ class S {
   String get configShortcuts => _t('配置快捷键', 'Configure shortcuts');
   String get mouse => _t('鼠标', 'Mouse');
   String get microphone => _t('麦克风', 'Microphone');
+  String get remoteSoundRetrying => _t(
+    '远端声音暂不可用，正在重试',
+    'Remote sound is unavailable. Retrying…',
+  );
+  String get remoteSoundRestored => _t('远端声音已恢复', 'Remote sound restored');
   String get addMicrophoneToToolbar => _t('添加到工具栏', 'Add to toolbar');
   String get openMic => _t('开启麦克风', 'Turn on microphone');
   String get closeMic => _t('关闭麦克风', 'Turn off microphone');
@@ -1437,6 +1513,11 @@ class S {
   String get autoLockOn => _t('已开启', 'On');
   String get autoLockOff => _t('未开启', 'Off');
   String get remoteVolume => _t('被控端音量', 'Remote volume');
+  String get experimentalStreamTag => _t('实验性', 'Experimental');
+  String get checkingStreamEncoder => _t('正在检测被控端编码能力', 'Checking host encoder');
+  String get unsupportedStreamEncoder => _t('被控端无法编码此分辨率', 'Host cannot encode this resolution');
+  String get unverifiedStreamEncoder => _t('未能确认被控端编码能力', 'Host encoder check unavailable');
+  String get unsupportedStreamMode => _t('当前编解码组合不支持', 'Unavailable with these codecs');
   String get unsupportedOnRemote => _t('被控端不支持', 'Not supported by the remote');
   String codecUnsupported(String codec) =>
       _t('被控端不支持 $codec 编码', 'The remote cannot encode $codec');
@@ -1480,10 +1561,14 @@ class S {
   String get connectedLabel => _t('已建立远程连接', 'Remote connection established');
   String get takeOverTitle => _t('接管当前设备', 'Take over this device');
   String get takeOverHint => _t(
-    '当前设备正在被控中，接管设备后可进行远控。',
-    'This device is being controlled. Take it over to control it.',
+    '接管将断开当前远控连接。如果对方开启了本机确认，会先等待对方同意。',
+    'Taking over ends the current session. If local approval is on, the session stays connected until the host accepts.',
   );
   String get takeOver => _t('接管设备', 'Take over');
+  String get takeOverUpdateServer => _t(
+    '请先升级信令服务，再请求接管。',
+    'Update the signaling server before requesting a takeover.',
+  );
   String get disconnectConfirm => _t('断开远控', 'Disconnect');
   String disconnectConfirmHint(String name) => _t(
     '将断开与“$name”的远程会话，正在进行的操作会立即结束。',
@@ -1693,12 +1778,10 @@ class S {
   String currentStreamResolution(String setting, String size) =>
       _t('$setting（当前 $size）', '$setting (current $size)');
   String logicalDisplaySize(String size) => _t('看起来像 $size', 'Looks like $size');
-  String automaticBitrate(int bitsPerSecond) {
-    final mbps = bitsPerSecond % 1000000 == 0
-        ? (bitsPerSecond ~/ 1000000).toString()
-        : (bitsPerSecond / 1000000).toString();
-    return _t('自动（目标上限 $mbps Mbps）', 'Auto (target cap $mbps Mbps)');
-  }
+  String get bitrateLimitHint =>
+      _t('网络变慢时，视频码率会自动降低。', 'Video bitrate drops automatically when the connection slows.');
+  String bitrateRangeError(String maximum) =>
+      _t('请输入 0.3 到 $maximum 之间的数值', 'Enter a number between 0.3 and $maximum.');
   String get virtualByRatio => _t('按比例', 'By ratio');
   String get virtualByDevice => _t('按机型', 'By device');
   String get virtualLocalRatio => _t('本机比例', 'This device');
@@ -1756,8 +1839,8 @@ class S {
     'Slide to preview, then tap Apply',
   );
   String get bitrate => _t('码率', 'Bitrate');
-  String bitrateLimit(int mbps) => _t('自定义上限 $mbps Mbps', 'Custom limit $mbps Mbps');
-  String get customBitrateLimit => _t('自定义上限', 'Custom limit');
+  String bitrateLimit(String mbps) => _t('自定义上限 $mbps Mbps', 'Custom limit $mbps Mbps');
+  String get customBitrateLimit => _t('自定义码率上限', 'Custom bitrate limit');
   String get colorMode => _t('色彩模式', 'Colour mode');
   String get physicalDisplays => _t('被控显示器', 'Remote displays');
   String get readingRemoteDisplays =>
@@ -1778,6 +1861,27 @@ class S {
   String get videoEncodingHint => _t('本机被控制时', 'When this device is controlled');
   String get videoDecoding => _t('视频解码', 'Video decoding');
   String get videoDecodingHint => _t('本机控制别人时', 'When controlling other devices');
+  String get localDecoding => _t('本机解码', 'Local decoding');
+  String get hardwareDecodeRecommended => _t('硬件解码（推荐）', 'Hardware (recommended)');
+  String get softwareDecodeCpu => _t('软件解码（CPU）', 'Software (CPU)');
+  String get softwareDecodeHint => _t('遇到画面花屏或异常时使用', 'Use if video glitches or fails');
+  String get codecAndDisplayCapabilities => _t('编解码与显示能力', 'Codec & display capabilities');
+  String get codecAndDisplayCapabilitiesHint => _t(
+    '检测本机硬件编解码与 HDR 能力，查看支持列表',
+    'Check local hardware codec & HDR support and hardware list',
+  );
+  String get virtualDisplayGpu => _t('虚拟屏显卡', 'Virtual display GPU');
+  String get virtualDisplayGpuHint => _t(
+    '创建虚拟屏时使用的 GPU，离线时自动回退默认；下次创建虚拟屏生效',
+    'GPU bound to virtual displays (falls back if offline); applies next time',
+  );
+  String virtualDisplayGpuAutoHint(String gpu) => _t(
+    '自动优先：$gpu；若离线则回退默认，下次创建虚拟屏生效',
+    'Auto prefers $gpu (falls back if offline); applies next time',
+  );
+  String get virtualDisplayGpuDiscreteTag => _t('独显', 'dGPU');
+  String get virtualDisplayGpuIntegratedTag => _t('核显', 'iGPU');
+  String get virtualDisplayGpuOffline => _t('未在线', 'offline');
   String get systemEncoder => _t('系统编码器', 'system encoder');
   String hardwareEncoding(String? way) =>
       way == null ? _t('硬编', 'hardware') : _t('硬编（$way）', 'hardware ($way)');
@@ -1828,12 +1932,24 @@ class S {
     '本机只能用 CPU 解码 H.265，画面可能卡顿',
     'This device decodes H.265 on the CPU, so the picture may stutter',
   );
+  String get nativeDisplayFallbackNotice => _t(
+    '已切换至兼容显示模式',
+    'Switched to compatibility display',
+  );
+  String get nativeDisplayFallbackTip => _t(
+    '流畅度可能下降，可点击重试恢复',
+    'Smoothness may be reduced. Retry to restore.',
+  );
+  String get nativeDisplayFallbackTipNoRetry => _t(
+    '当前连接流畅度可能下降',
+    'Smoothness may be reduced for this session',
+  );
   String get useH264 => _t('改用 H.264', 'Use H.264');
   String get decodeFailed => _t('本机无法解码画面', 'This device cannot decode the picture');
   String get decodeFailedReconnect => _t('请重新连接后再试', 'Reconnect and try again');
   String get decodeFailedSoftware => _t(
-    '可在设置的「视频解码」中选择软解，再重新连接',
-    'Choose software under Video decoding in Settings, then reconnect',
+    '可在控制菜单的「本机解码」中切换软解',
+    'Switch to software under Local decoding in the control menu',
   );
   String get videoQualityTimeout => _t('被控端未确认画质调整，请稍后重试', 'The remote device did not confirm the video change. Try again.');
   String get customBitrate => _t('自定义码率', 'Custom bitrate');
@@ -2248,9 +2364,17 @@ class S {
   );
   String incomingAssistView(String name) =>
       _t('“$name”请求远程协助查看屏幕', '"$name" wants to assist & view this screen');
+  String get assistDirectAccessHint => _t(
+    '对方通过验证码或固定密码验证后，可直接控制本机和读写文件。请只分享给信任的人。',
+    'Anyone with a valid code or password can control this computer and access files without further approval. Share only with people you trust.',
+  );
+  String get assistApprovalHint => _t(
+    '对方通过验证后，仍需你在本机接受本次协助请求。',
+    'Even after verification, each assistance request needs your approval on this computer.',
+  );
   String get incomingAssistVerifiedHint => _t(
-    '对方已通过设备验证码验证。接受后可查看屏幕或操作键鼠。',
-    'Verified by code. Once accepted they can see your screen or use input.',
+    '对方已通过验证码或固定密码验证。请确认是否允许本次协助。',
+    'The other person verified a code or password. Allow this assistance request?',
   );
   String get incomingAssistUnverifiedHint => _t(
     '对方未提供设备验证码，请确认是否认识对方并允许协助。',

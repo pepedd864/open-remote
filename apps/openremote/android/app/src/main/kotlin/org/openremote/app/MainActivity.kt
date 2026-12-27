@@ -39,6 +39,8 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterView
+import io.flutter.embedding.android.RenderMode
+import io.flutter.embedding.android.TransparencyMode
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.webviewflutter.WebViewFlutterAndroidExternalApi
@@ -106,6 +108,12 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+
+    // Keep Flutter on its native SurfaceView with alpha support so the remote
+    // video underlay SurfaceView composites directly underneath via
+    // SurfaceFlinger without triggering Hybrid Composition (FlutterImageView).
+    override fun getRenderMode(): RenderMode = RenderMode.surface
+    override fun getTransparencyMode(): TransparencyMode = TransparencyMode.transparent
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Apply before Flutter attaches its first view, even on a sideways launch.

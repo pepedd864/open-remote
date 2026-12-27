@@ -138,23 +138,6 @@ import UniformTypeIdentifiers
     }
     let unavailable = FlutterError(code: "file_unavailable", message: nil, details: nil)
     switch call.method {
-    case "saveStreamDiagnostics":
-      guard let name = args?["name"] as? String,
-            name.range(of: #"\Aopenremote-stream-stall-[0-9]+\.json\z"#, options: .regularExpression) != nil,
-            let data = (args?["bytes"] as? FlutterStandardTypedData)?.data,
-            (1...524_288).contains(data.count) else {
-        return result(FlutterError(code: "invalid_report", message: nil, details: nil))
-      }
-      do {
-        let manager = FileManager.default
-        let documents = try manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let folder = documents.appendingPathComponent("Diagnostics", isDirectory: true)
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: folder.appendingPathComponent(name), options: .atomic)
-        result(name)
-      } catch {
-        result(FlutterError(code: "save_failed", message: nil, details: nil))
-      }
     case "open":
       guard let url = file(), let host = activeController else { return result(unavailable) }
       previewItem = url

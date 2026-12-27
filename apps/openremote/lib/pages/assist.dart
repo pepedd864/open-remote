@@ -484,6 +484,13 @@ class _AssistPageState extends State<AssistPage> {
                 ),
               ),
             ),
+            if (allow) ...[
+              const SizedBox(height: ORSpace.sm),
+              Text(
+                g.requireApproval ? s.assistApprovalHint : s.assistDirectAccessHint,
+                style: t.caption,
+              ),
+            ],
             if ((_statusError ?? g.assistError) != null) ...[
               const SizedBox(height: ORSpace.md),
               Text(

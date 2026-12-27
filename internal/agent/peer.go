@@ -464,7 +464,7 @@ func readVideoFeedback(ctx context.Context, sender *webrtc.RTPSender, events *ev
 						feedback.keyRequests.Add(1)
 					}
 					last = time.Now()
-					events.sendPeerEvent(Event{Kind: "keyframe"}, pc, active)
+					events.sendPeerEvent(pacer.keyframeEvent(), pc, active)
 				}
 			}
 		}

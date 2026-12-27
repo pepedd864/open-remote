@@ -32,6 +32,9 @@ import 'keyboard_settings.dart';
 import 'session/session_displays.dart';
 import 'session/session_windows.dart';
 import 'session/session_multiscreen.dart';
+import 'session/mobile_video.dart';
+import 'session/main_video_path.dart';
+import 'session/bitrate_dialog.dart';
 import 'session/virtual_display_editor.dart';
 
 import 'remote_screen.dart';
@@ -39,6 +42,8 @@ import 'video_settings.dart';
 import '../ctl/session_control.dart';
 import 'session/assist_code_prompt.dart';
 import 'session/app_launcher.dart';
+import 'session/color_diagnostics.dart';
+import 'session/color_support_dialog.dart';
 import 'session/network_overlay.dart';
 import 'session/stats_contrast.dart';
 import 'session/remote_stats_tracker.dart';
@@ -154,7 +159,7 @@ class PhoneSessionModel extends ChangeNotifier {
   String toolbarVisibility = 'always';
   bool forwardHardware = true;
   Size? streamLimit;
-  int? bitrateMbps;
+  int? bitrateBps;
   // 流畅优先: every decoded frame in order (ORRemoteViewer.setSmooth); iOS and Android.
   bool smooth = true;
 
@@ -319,7 +324,10 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     final viewer = _viewer;
     if (viewer == null) return;
     _streamStalls.settingsChanged();
-    viewer.setBitrate(_changeIds.next(), bitrate ?? defaultSessionBitrate);
+    final id = _changeIds.next();
+    final request = SessionBitrateRequest(bitrate, _stats.maxBitrate);
+    _controlBitrate = (id: id, request: request);
+    viewer.setBitrate(id, request.bps, automatic: request.automatic);
   }
 
   static const _sentinel = '\u200B';
@@ -350,8 +358,10 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
 
   /// Refresh rate last asked of the window for this session (0: none).
   int _requestedRefreshRate = 0;
-  ({String id, int revision, int? bitrate, StreamFormat? format})? _qualityChange;
-  int? _requestedBitrate;
+  ({String id, int revision, SessionBitrateRequest? bitrate, StreamFormat? format})? _qualityChange;
+  // Control commands are transient and must not overwrite the saved preference.
+  ({String id, SessionBitrateRequest request})? _controlBitrate;
+  int? _confirmedBitrate;
   int _qualityRevision = 0;
   int _qualityRetries = 0;
   Timer? _qualityRetry;
@@ -366,6 +376,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   late final _streamStalls = StreamStallMonitor(
     foreground: () =>
         !_inPip &&
+        !_modalOpen &&
+        !_mediaPaused &&
         widget.connection.enabled &&
         (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) ==
             AppLifecycleState.resumed,
@@ -377,6 +389,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   bool _resettingKeyboard = false;
   bool _keyboardWasVisible = false;
   final _awdlNotice = AWDLNotice();
+  final _systemAudioNotice = SystemAudioNotice();
   VoidCallback? _dismissHint;
   late final _launcher =
       widget.launcher ?? SessionAppLauncher(initial: widget.remote?.launchApp);
@@ -404,6 +417,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   }
 
   RetainedPicture? _held;
+  MobileVideoTarget? _mobileVideo;
+  MobileVideoTarget? _heldVideo;
   bool _switchingToControl = false;
   bool _switchingWaitingApproval = false;
   bool _controlRefusedByHost = false;
@@ -411,6 +426,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   void _releasePicture() {
     _held?.release();
     _held = null;
+    _heldVideo = null;
   }
 
   /// Keeps the last frame of [viewer] on screen until the next picture and
@@ -418,6 +434,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   /// still goes through another colour conversion and looks washed out.
   Future<void> _holdPicture(ORRemoteViewer viewer) {
     if (_held?.viewer != viewer) _held?.release();
+    _heldVideo = _mobileVideo;
     _held = RetainedPicture(
       viewer,
       _videoSize!,
@@ -437,9 +454,15 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   ({String id, String? color})? _codecRequest;
   final _startupCodec = StartupVideoCodec();
   final _decodeNotice = DecodeNotice();
+  final _nativeDisplayNotice = NativeDisplayNotice();
   bool? _trueColorHardware;
   final _colorFeedback = ValueNotifier<({String color, String message})?>(null);
   int? _colorTextureId;
+  bool _mobileVideoShown = false;
+  bool _overlayPauseRequested = false;
+  bool? _androidNativeBlurSupported;
+  ORNativeBlurController? _androidNativeBlur;
+  final _stageKey = GlobalKey();
   Size? _videoSize;
   Rect? _pictureRect;
   bool? _controlGranted;
@@ -485,6 +508,10 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   bool _bottomSheetOpen = false;
   bool _modalOpen = false;
   bool _appForeground = true;
+  bool _appBackgrounded = false;
+  bool _lastMediaPaused = false;
+  bool get _mediaPaused => !_inPip && (_appBackgrounded || _modalOpen);
+  bool get _viewerMuted => !_m.sound || _mediaPaused;
   bool _lastForcesLocalCursor = false;
   bool _lastFullKeyboardActive = false;
   bool _lastIosHardwareKeyCapture = false;
@@ -495,6 +522,9 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   );
   Rect _lastBaseRect = Rect.zero;
   Rect _lastStageViewport = Rect.zero;
+  Rect _lastStageRect = Rect.zero;
+  EdgeInsets? _iosPhysicalCutout;
+  Timer? _cutoutSettleTimer;
   late bool _relayOnly = widget.remote?.relayOnly ?? false;
   bool _restartingViewer = false;
   final _recovery = ReconnectWindow();
@@ -515,6 +545,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   bool _micDownloading = false;
   Object? _micRequest;
   bool _inPip = false;
+  bool _softwareDecode = false;
 
   bool get _connectionCovered =>
       widget.connection.notice?.coversPicture == true;
@@ -640,6 +671,10 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     if (_isMobileOS) unawaited(_gamepad.start());
     _syncKeepScreenAwake();
     unawaited(_loadScreenRefreshRate());
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      OpenRemoteNative.displayCutout.addListener(_onIosCutoutChanged);
+      unawaited(_refreshIosPhysicalCutout());
+    }
     _displays.send = (command) {
       if (displayMutationKinds.contains(command['kind'])) {
         _streamStalls.settingsChanged();
@@ -662,7 +697,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
             final inPip = call.arguments == true;
             if (inPip) _releaseAllInput();
             setState(() => _inPip = inPip);
-            _streamStalls.check();
+            _syncMediaPause();
             _syncMobileInputState();
             _syncKeepScreenAwake();
           case 'peripheralsChanged':
@@ -719,6 +754,32 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     if (!mounted || rate <= 0) return;
     _screenRefreshRate = rate;
     _applyVideoQuality();
+  }
+
+  void _onIosCutoutChanged() {
+    final next = OpenRemoteNative.displayCutout.value;
+    if (!mounted || next == _iosPhysicalCutout) return;
+    setState(() => _iosPhysicalCutout = next);
+  }
+
+  Future<void> _refreshIosPhysicalCutout() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    final insets = await OpenRemoteNative.displayCutoutInsets();
+    if (!mounted || insets == null || insets == _iosPhysicalCutout) return;
+    setState(() => _iosPhysicalCutout = insets);
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    unawaited(_refreshIosPhysicalCutout());
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      _cutoutSettleTimer?.cancel();
+      _cutoutSettleTimer = Timer(
+        const Duration(milliseconds: 180),
+        () => unawaited(_refreshIosPhysicalCutout()),
+      );
+    }
   }
 
   Future<void> _restorePreferences() async {
@@ -784,14 +845,12 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
         : options['customBitrate'] == true
         ? options['customMbps']
         : legacyBitrate;
-    if (bitrate is int && mobileBitratesMbps.contains(bitrate)) {
-      _m.bitrateMbps = bitrate;
-    }
+    _m.bitrateBps = bitrateFromMbps(bitrate);
     _lastSound = _m.sound;
     _lastTouchMode = _m.touchMode;
     _lastNativeTouch = _m.nativeTouch;
     _lastDrawCursorLocally = _m.drawCursorLocally;
-    _lastVideoSettings = (_m.streamLimit, _m.bitrateMbps);
+    _lastVideoSettings = (_m.streamLimit, _m.bitrateBps);
   }
 
   void _savePreferences() {
@@ -811,8 +870,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
         'forwardHardware': _m.forwardHardware,
         'toolbarVisibility': _m.toolbarVisibility,
         if (_m.streamLimit case final limit?)
-          'streamLimit': [limit.width.toInt(), limit.height.toInt()],
-        'bitrateMbps': _m.bitrateMbps,
+          'streamLimit': experimentalStreamSize(limit) ? savedStreamResolution(limit) : [limit.width.toInt(), limit.height.toInt()],
+        'bitrateMbps': _m.bitrateBps == null ? null : _m.bitrateBps! / 1000000,
         'virtualKeys': {
           'layout': _vkLayoutId,
           'visible': _vkVisible,
@@ -849,7 +908,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     if (_m.landscape != _lastLandscape) _applyOrientation();
     if (_m.sound != _lastSound) {
       _lastSound = _m.sound;
-      _viewer?.setMuted(!_m.sound);
+      _syncViewerMute();
     }
     var cursorVisibilityChanged = false;
     if (_m.touchMode != _lastTouchMode ||
@@ -872,7 +931,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
       _releaseAllInput();
       cursorVisibilityChanged = true;
     }
-    final videoSettings = (_m.streamLimit, _m.bitrateMbps);
+    final videoSettings = (_m.streamLimit, _m.bitrateBps);
     if (videoSettings != _lastVideoSettings) {
       _lastVideoSettings = videoSettings;
       _qualityRevision++;
@@ -960,6 +1019,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
         _vkEditing ||
         _vkLibraryOpen ||
         _keyboardFocus.hasFocus;
+    _syncAndroidOverlayPause();
     final controllable = _canControl && _sessionReady && !_inPip;
 
     _immersiveMouse.update(
@@ -1076,7 +1136,9 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
 
   void _applyOrientation() {
     _lastLandscape = _m.landscape;
-    if (!_orientationRestored && (!_isMobileOS || _lockPortraitOnExit)) {
+    if (!_orientationRestored &&
+        !_modalOpen &&
+        (!_isMobileOS || _lockPortraitOnExit)) {
       unawaited(_setSessionOrientation(_lastLandscape));
     }
   }
@@ -1170,10 +1232,34 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _keyboardWasVisible = keyboardVisible;
   }
 
+  void _syncViewerMute() {
+    final muted = _viewerMuted;
+    _viewer?.setMuted(muted);
+    if (!muted) _systemAudioNotice.unmuted(context);
+  }
+
+  void _syncMediaPause({bool force = false}) {
+    final paused = _mediaPaused;
+    if (force) {
+      _lastMediaPaused = paused;
+      _syncViewerMute();
+      if (paused) _viewer?.setMediaPaused(true);
+    } else if (paused != _lastMediaPaused) {
+      _lastMediaPaused = paused;
+      _viewer?.setMediaPaused(paused);
+      _syncViewerMute();
+    }
+    _streamStalls.check();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _streamStalls.check();
     _appForeground = state == AppLifecycleState.resumed;
+    _appBackgrounded =
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached;
+    _syncMediaPause();
     _syncMobileInputState();
     _syncKeepScreenAwake();
     if (state != AppLifecycleState.resumed) {
@@ -1190,10 +1276,13 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
       unawaited(_keyboardSettings.load());
       unawaited(_mobileInput.load());
       unawaited(_refreshMobileInputs());
-      unawaited(_setStatusBar(hidden: true));
-      if (_immersive case final on?) {
-        _immersive = null;
-        _setImmersive(on);
+      unawaited(_refreshIosPhysicalCutout());
+      if (!_modalOpen) {
+        unawaited(_setStatusBar(hidden: true));
+        if (_immersive case final on?) {
+          _immersive = null;
+          _setImmersive(on);
+        }
       }
     }
   }
@@ -1203,6 +1292,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     final device = _remote?.target;
     if (device != null) SessionControl.detach(device, this);
     WidgetsBinding.instance.removeObserver(this);
+    OpenRemoteNative.displayCutout.removeListener(_onIosCutoutChanged);
     _mobileInput.removeListener(_onMobileInputChanged);
     _keyboardSettings.removeListener(_onMobileInputChanged);
     _immersiveMouse.removeListener(_onImmersiveMouseChanged);
@@ -1217,12 +1307,15 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _setImmersive(false);
     _syncKeepScreenAwake(forceOff: true);
     unawaited(_setStatusBar(hidden: false));
+    _systemAudioNotice.reset();
     _awdlNotice.close();
     _dismissHint?.call();
+    _cutoutSettleTimer?.cancel();
     _zoomIndicatorTimer?.cancel();
     _qualityRetry?.cancel();
     _startupCodec.cancel();
     _decodeNotice.dismiss();
+    _nativeDisplayNotice.dismiss();
     _qualityResponseTimeout?.cancel();
     _statsTracker.cancelAll();
     _releasePicture();
@@ -1233,6 +1326,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _releaseAllInput();
     _nativeTouch.dispose();
     _releaseRefreshRate();
+    MobileVideo.underlayHole.value = false;
+    _androidNativeBlur?.active = false;
     UiRefresh.instance.leaveSession();
     unawaited(_events?.cancel());
     _stopSessionMicrophone();
@@ -1262,13 +1357,10 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     super.dispose();
   }
 
-  String get _copyDiagnosticsLabel =>
-      Localizations.localeOf(context).languageCode == 'zh'
-      ? '复制连接诊断'
-      : 'Copy connection diagnostics';
-
   Future<void> _copyDiagnostics() async {
-    final report = (_diagnostics ?? SessionDiagnostics()).report(
+    final diagnostics = _diagnostics;
+    if (diagnostics == null) return;
+    final report = diagnostics.report(
       connectionTimeline: _streamStalls.connectionTimeline,
       viewerPlatform: defaultTargetPlatform.name,
       hostPlatform: _remote?.platform,
@@ -1276,9 +1368,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     await Clipboard.setData(ClipboardData(text: report));
     if (mounted) {
       _showHint(
-        Localizations.localeOf(context).languageCode == 'zh'
-            ? '已复制连接诊断'
-            : 'Connection diagnostics copied',
+        S.of(context).connectionDiagnosticsCopied,
         kind: SessionHintKind.success,
       );
     }
@@ -1354,7 +1444,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     // Portrait always opens the panel from the bottom, on tablets too.
     _useSidePanel = landscape && (size.width >= 600 || _lockPortraitOnExit);
     if (!_useSidePanel && _sidePanel) _sidePanel = false;
-    _setImmersive(realLandscape && !_inPip);
+    _setImmersive(realLandscape && !_inPip && !_modalOpen);
     _scheduleMobileInputSync();
 
     return Theme(
@@ -1419,7 +1509,9 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
             ],
           );
           return Scaffold(
-            backgroundColor: Colors.black,
+            backgroundColor: _punchAndroidVideoHole
+                ? Colors.transparent
+                : Colors.black,
             body: simulate ? RotatedBox(quarterTurns: 1, child: page) : page,
           );
         },

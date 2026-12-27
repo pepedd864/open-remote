@@ -15,8 +15,8 @@ package winsvc
 // disables it afterwards. Installing asks the user once to trust the
 // driver's publisher (SignPath Foundation), so the app does it in the
 // foreground (`open-remote service vdd-install`, elevated), never the service.
-// Another program's MttVDD device (Sunshine) is left alone: two devices of
-// the same driver share one settings file.
+// Leave other applications' MttVDD devices alone. All instances of the
+// driver share one settings file.
 
 import (
 	"errors"
@@ -213,10 +213,10 @@ func openDevice() (uintptr, *spDevinfoData, error) {
 // administrator). [width]×[height] goes first in the settings it reads on
 // enabling (its preferred mode).
 func SetVirtualDisplay(on bool, width, height int) error {
-	return setVirtualDisplay(on, width, height, 1, nil)
+	return setVirtualDisplay(on, width, height, 1, nil, "")
 }
 
-func setVirtualDisplay(on bool, width, height, count int, extraModes [][2]int) error {
+func setVirtualDisplay(on bool, width, height, count int, extraModes [][2]int, gpu string) error {
 	if !on {
 		// SetupAPI can report a successful property change that only takes
 		// effect after reboot (e.g. a DWM veto). Ask PnP directly and verify.
@@ -232,7 +232,7 @@ func setVirtualDisplay(on bool, width, height, count int, extraModes [][2]int) e
 		// Keep the class installer as a fallback on older systems.
 	}
 	if on {
-		if err := writeVDDSettings(width, height, count, extraModes); err != nil {
+		if err := writeVDDSettings(width, height, count, extraModes, gpu); err != nil {
 			return err
 		}
 	}
@@ -265,7 +265,7 @@ func vddSettingsDir() string {
 	return filepath.Join(dir, "OpenRemote", "VirtualDisplay")
 }
 
-func writeVDDSettings(width, height, count int, extraModes [][2]int) error {
+func writeVDDSettings(width, height, count int, extraModes [][2]int, gpu string) error {
 	if err := checkVDDOwnership(); err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func writeVDDSettings(width, height, count int, extraModes [][2]int) error {
 			return fmt.Errorf("create %s: %w", dir, err)
 		}
 	}
-	return os.WriteFile(filepath.Join(dir, "vdd_settings.xml"), []byte(vddSettingsXML(width, height, count, extraModes)), 0o644)
+	return os.WriteFile(filepath.Join(dir, "vdd_settings.xml"), []byte(vddSettingsXMLWithGPU(width, height, count, extraModes, gpu)), 0o644)
 }
 
 // Protect all matching adapters, including disabled devices. Enumeration
@@ -378,7 +378,7 @@ func installVDD(inf string) error {
 		}
 		defer file.Close()
 	}
-	if err := writeVDDSettings(1920, 1080, 1, nil); err != nil {
+	if err := writeVDDSettings(1920, 1080, 1, nil, ""); err != nil {
 		return componentFailure(vddConfigFailed, err)
 	}
 	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, vddDriverKey, registry.SET_VALUE)

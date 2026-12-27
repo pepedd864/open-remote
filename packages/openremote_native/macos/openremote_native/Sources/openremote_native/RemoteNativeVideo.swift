@@ -267,6 +267,8 @@ final class RemoteNativeVideo {
   fileprivate weak var view: NativeVideoSurface?
   private var presentedHDR: UInt32 = 0
   private var headroomCheck: DispatchWorkItem?
+  var ready: (() -> Void)?
+  private var reportedReady = false
 
   static var supportsHDR: Bool {
     NSScreen.screens.contains { $0.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 }
@@ -412,6 +414,20 @@ final class RemoteNativeVideo {
     return layer != nil && layer?.superlayer === view.layer
   }
 
+  var hasActiveSurface: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return !stopped && layer != nil
+  }
+
+  var currentDisplayHz: Double? {
+    lock.lock()
+    let period = refresh.period
+    lock.unlock()
+    guard period > 0.001 && period < 0.25 else { return nil }
+    return 1.0 / period
+  }
+
   /// Main thread: the refreshes to follow.
   func follow(_ display: CGDirectDisplayID) {
     lock.lock()
@@ -520,11 +536,8 @@ final class RemoteNativeVideo {
       }
       return
     }
-    // strategy: M2
-    // strategy: M1
     if delay == 0, takesOnArrival {
       let now = CACurrentMediaTime()
-      // strategy: M6
       if let deadline = presentation.busyUntil(now: now, period: refresh.period) {
         // Only arm recovery when a frame is waiting. Normally the presentation
         // callback releases this slot well before the timeout.
@@ -543,7 +556,6 @@ final class RemoteNativeVideo {
     }
     presentationRetry = nil
     running = true
-    // strategy: M4
     if delay == 0, let take = nextTakeLocked() {
       let target = usedTarget
       let timer = DispatchSource.makeTimerSource(flags: .strict, queue: worker)
@@ -605,6 +617,12 @@ final class RemoteNativeVideo {
   }
 
   // MARK: Main thread
+
+  fileprivate func notePresentedOnMain() {
+    guard !reportedReady else { return }
+    reportedReady = true
+    ready?()
+  }
 
   /// The picture now waiting wants the other kind of layer.
   private func switchLayer() {
@@ -700,7 +718,6 @@ final class RemoteNativeVideo {
     var frame = current && latest?.hdr == layerHDR ? latest : nil
     let isNew = waiting, frameGeneration = generation
     if frame != nil {
-      // strategy: M3
       if let older = preceding, visible, target != nil, CACurrentMediaTime() <= older.expires {
         frame = older.frame
       } else {
@@ -892,6 +909,7 @@ final class NativeVideoSurface: NSView {
   }
 
   func presented(_ surface: CAMetalLayer) {
+    if surface === drawable { video?.notePresentedOnMain() }
     guard let previous, surface === drawable else { return }
     self.previous = nil
     CATransaction.begin()
@@ -942,7 +960,6 @@ final class NativeVideoSurface: NSView {
       let display = window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
       let hz = display.flatMap { CGDisplayCopyDisplayMode($0)?.refreshRate } ?? 0
       let sync = !visible || hdr || hz < 84 || (RemoteNativeVideo.sparseSyncEnabled && video.syncingMotion)
-      // strategy: M5
       if drawable.displaySyncEnabled != sync {
         drawable.displaySyncEnabled = sync
       }

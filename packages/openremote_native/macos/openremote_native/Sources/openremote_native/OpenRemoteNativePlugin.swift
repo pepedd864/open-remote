@@ -459,19 +459,28 @@ public class OpenRemoteNativePlugin: NSObject, FlutterPlugin {
   private struct BlurPanelSpec {
     let rect: CGRect
     let radius: CGFloat
+    let corners: CACornerMask
     let opacity: CGFloat
   }
 
   private final class BlurBackdropView: NSVisualEffectView {
     var targetZPosition: CGFloat = 0
-    var targetCornerRadius: CGFloat = 0
+    var panel: BlurPanelSpec?
+    override var isFlipped: Bool { true } // Same top-left origin as Flutter.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var mouseDownCanMoveWindow: Bool { false }
     override func layout() {
       super.layout()
+      applyShape()
+    }
+
+    func applyShape() {
+      guard let panel else { return }
       layer?.masksToBounds = true
-      layer?.cornerCurve = .continuous
-      layer?.cornerRadius = targetCornerRadius
+      // ClipRRect uses circular arcs, not the longer continuous corner curve.
+      layer?.cornerCurve = .circular
+      layer?.maskedCorners = panel.corners
+      layer?.cornerRadius = panel.radius
       layer?.zPosition = targetZPosition
     }
   }
@@ -487,11 +496,17 @@ public class OpenRemoteNativePlugin: NSObject, FlutterPlugin {
         w > 0.5, h > 0.5
       else { return nil }
       let radius = max(0, (item["radius"] as? NSNumber)?.doubleValue ?? 12)
+      var corners: CACornerMask = []
+      if (item["radiusTL"] as? NSNumber)?.doubleValue != 0 { corners.insert(.layerMinXMinYCorner) }
+      if (item["radiusTR"] as? NSNumber)?.doubleValue != 0 { corners.insert(.layerMaxXMinYCorner) }
+      if (item["radiusBR"] as? NSNumber)?.doubleValue != 0 { corners.insert(.layerMaxXMaxYCorner) }
+      if (item["radiusBL"] as? NSNumber)?.doubleValue != 0 { corners.insert(.layerMinXMaxYCorner) }
       let opacity = min(1, max(0, (item["opacity"] as? NSNumber)?.doubleValue ?? 1))
       guard opacity > 0.01 else { return nil }
       return BlurPanelSpec(
         rect: CGRect(x: x, y: y, width: w, height: h),
         radius: CGFloat(radius),
+        corners: corners,
         opacity: CGFloat(opacity)
       )
     }
@@ -605,7 +620,7 @@ public class OpenRemoteNativePlugin: NSObject, FlutterPlugin {
     let blurZ = (maxPvZ + minOverlayZ) * 0.5
     let anyOverlayGeometry = overlayLayers.contains(where: Self.layerHasContent)
 
-    var visible: [(frame: NSRect, radius: CGFloat, opacity: CGFloat)] = []
+    var visible: [(frame: NSRect, panel: BlurPanelSpec)] = []
     var waitingForOverlay = false
     for spec in pendingBlurSpecs {
       let viewFrame = NSRect(
@@ -630,7 +645,7 @@ public class OpenRemoteNativePlugin: NSObject, FlutterPlugin {
         Self.layerIntersects($0, in: hostLayer, frameA: viewFrame, frameB: altFrame)
       }
       if covered {
-        visible.append((viewFrame, spec.radius, spec.opacity))
+        visible.append((viewFrame, spec))
       } else {
         waitingForOverlay = true
       }
@@ -659,14 +674,11 @@ public class OpenRemoteNativePlugin: NSObject, FlutterPlugin {
         blurPanels.append(effect)
       }
       effect.appearance = appearance
-      effect.targetCornerRadius = item.radius
+      effect.panel = item.panel
       effect.targetZPosition = blurZ
       effect.frame = item.frame
-      effect.alphaValue = item.opacity
-      effect.layer?.masksToBounds = true
-      effect.layer?.cornerCurve = .continuous
-      effect.layer?.cornerRadius = item.radius
-      effect.layer?.zPosition = blurZ
+      effect.alphaValue = item.panel.opacity
+      effect.applyShape()
     }
     CATransaction.commit()
 

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -94,6 +95,47 @@ inline bool ValidSize(int width, int height) {
   return long_side <= 7680 && short_side <= 4320;
 }
 
+// Preferred GPU friendly name for MttVDD ("auto" = prefer discrete GPU on
+// multi-GPU PCs; empty/"default" = OS default; specific DXGI adapter name =
+// bind to that GPU when currently online, else safely fall back to default).
+inline std::mutex& PreferredGpuMutex() {
+  static std::mutex mu;
+  return mu;
+}
+
+inline std::string& PreferredGpuStorage() {
+  static std::string gpu = "auto";
+  return gpu;
+}
+
+inline void SetPreferredGpu(const std::string& gpu) {
+  std::lock_guard<std::mutex> lock(PreferredGpuMutex());
+  PreferredGpuStorage() = gpu.empty() ? "auto" : gpu;
+}
+
+inline std::string PreferredGpu() {
+  std::lock_guard<std::mutex> lock(PreferredGpuMutex());
+  return PreferredGpuStorage();
+}
+
+// Implemented in remote_video_encoder.cpp using live DXGI hardware adapter
+// enumeration so offline GPUs (e.g. Eco/iGPU-only mode) fall back to default.
+std::string ResolveConfiguredVirtualDisplayGpu();
+
+inline std::string JsonEscapeGpu(const std::string& s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (unsigned char c : s) {
+    if (c == '"' || c == '\\') {
+      out.push_back('\\');
+      out.push_back(static_cast<char>(c));
+    } else if (c >= 0x20 && c != 0x7f) {
+      out.push_back(static_cast<char>(c));
+    }
+  }
+  return out;
+}
+
 // Asks the service to turn the device on (width×height preferred) or off.
 inline bool Request(bool on, int width, int height, std::string* error, int count = 0,
                     const std::vector<std::pair<int, int>>& modes = {}) {
@@ -112,6 +154,12 @@ inline bool Request(bool on, int width, int height, std::string* error, int coun
       ++added;
     }
     request += "]";
+  }
+  if (on) {
+    const std::string gpu = ResolveConfiguredVirtualDisplayGpu();
+    if (!gpu.empty()) {
+      request += ",\"gpu\":\"" + JsonEscapeGpu(gpu) + "\"";
+    }
   }
   service_pipe::Issue issue = service_pipe::Issue::Absent;
   const auto reply = service_pipe::Call(request + "}", nullptr, !on, {}, &issue);

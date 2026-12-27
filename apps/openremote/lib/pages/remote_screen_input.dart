@@ -336,10 +336,8 @@ extension _RemoteScreenInput on RemoteScreenState {
         : box.height / v.height;
     final size = Size(v.width * scale, v.height * scale);
     final rect = Alignment.center.inscribe(size, Offset.zero & box);
-    if (defaultTargetPlatform != TargetPlatform.macOS ||
-        !(_held?.nativeVideo ?? (_viewer?.nativeVideo == true && !_nativeVideoUnavailable)) ||
-        _screens != null ||
-        (_held == null ? widget.multiScreen?.split == true : _tile != null)) {
+    if (!_usesMacNativeVideo(_held?.viewer ?? _viewer) ||
+        (_held == null && widget.multiScreen?.split == true)) {
       return rect;
     }
     // Flutter clips the platform view to this rect. Share the pixel-aligned

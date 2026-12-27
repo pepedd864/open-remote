@@ -72,6 +72,8 @@ final class RemoteHostSession {
   var captureStarted = false
   var captureOnConnect = false
   var lockCapture: LockCaptureWatch?
+  var displayResume: LockedDisplayResume?
+  var pairedLAN = false
   var lockTimer: Timer?
   var unlockAvailable = false
   var prepareEvent: [String: Any]?
@@ -79,6 +81,8 @@ final class RemoteHostSession {
   var codecChange: (id: String, codec: String, backend: String)?
   var displayOperation = false
   var formatOperation = false
+  var streamPixels = false
+  var streamKeyBudget = 0
   var displayChangeTask: Task<Void, Never>?
   private var cleaningDisplays = false
   private var cleanup: HostCleanup?
@@ -96,6 +100,7 @@ final class RemoteHostSession {
   var bitrate = 2_000_000
   var videoPaused = false
   var captureAudio = false
+  var systemAudio: SystemAudioRecovery?
   var captureMode = "view"
   lazy var unlock = RemoteUnlock(
     active: { [weak self] in
@@ -149,6 +154,7 @@ final class RemoteHostSession {
     // Credentials go only through the private pipe.
     var registration: [String: Any] = [
       "token": token,
+      "takeoverApproval": secondDisplay == nil,
       "device": ["id": deviceID, "name": name, "platform": "macos", "accepts": true],
     ]
     if let secondDisplay {
@@ -254,7 +260,9 @@ final class RemoteHostSession {
         "account": event["account"] as? Bool == true,
         "assist": event["assist"] as? Bool == true,
         "verified": event["verified"] as? Bool == true,
+        "takeoverId": event["takeoverId"] as? String ?? "",
       ]
+      pairedLAN = event["lan"] as? Bool == true
       if let requesterUser = event["requesterUser"] as? String, !requesterUser.isEmpty {
         notice["requesterUser"] = requesterUser
       }
@@ -286,7 +294,8 @@ final class RemoteHostSession {
         microphone.decode(opus)
       }
     case "keyframe":
-      streamer?.requestKeyframe()
+      let budget = (event["keyframeBytes"] as? NSNumber)?.intValue ?? 0
+      streamer?.requestKeyframe(recoveryBytes: budget)
     case "video-pause", "video-resume":
       videoPaused = kind == "video-pause"
       streamer?.setVideoPaused(videoPaused)
@@ -440,6 +449,14 @@ final class RemoteHostSession {
       } else {
         let inKind = input["kind"] as? String ?? ""
         let atPointer = input["atPointer"] as? Bool == true
+        if displayResume != nil {
+          // A wake gesture must not type or click into an unseen desktop.
+          if inKind == "move" || inKind == "move-relative" || inKind == "wheel"
+            || ((inKind == "key" || inKind == "click") && input["down"] as? Bool == true) {
+            resumeLockedDisplay(fromInput: true)
+          }
+          if inKind != "move" || input["targetWindow"] != nil || input["targetDisplay"] != nil { break }
+        }
         if secondDisplay != nil && (inKind == "move-relative" || atPointer) {
           break
         }
@@ -582,6 +599,8 @@ final class RemoteHostSession {
         writer.sendJSON(["kind": "end-session", "error": error])
       }
       closed = true
+      systemAudio?.stop()
+      systemAudio = nil
       if secondDisplay == nil {
         MacAWDL.shared.end(awdlSession)
       }

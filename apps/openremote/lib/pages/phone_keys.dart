@@ -319,9 +319,25 @@ extension _VirtualKeys on _PhoneSessionPageState {
     final minTop =
         math.max(area.top, math.max(viewPad.top, pad.top)) + ORSpace.sm;
     final maxTop = math.max(minTop, area.bottom - tabHeight - ORSpace.sm);
-    final double top = (area.top + _vkTabY * area.height - tabHeight / 2)
+    final rawTop = (area.top + _vkTabY * area.height - tabHeight / 2)
         .clamp(minTop, maxTop)
         .toDouble();
+    // Keep the flat-edged handle flush against the physical left edge (x = 0)
+    // instead of floating out past a left cutout, and steer clear of the
+    // centered cutout band (Dynamic Island / punch-hole) vertically.
+    double top = rawTop;
+    if (area.left > 0 && area.height >= 240) {
+      final mid = area.top + area.height / 2;
+      final deadHalf = math.min(area.height * 0.18, 72.0);
+      final upperMaxTop = mid - deadHalf - tabHeight;
+      final lowerMinTop = mid + deadHalf;
+      if (upperMaxTop >= minTop && lowerMinTop <= maxTop) {
+        final center = rawTop + tabHeight / 2;
+        if (rawTop > upperMaxTop && rawTop < lowerMinTop) {
+          top = center < mid ? upperMaxTop : lowerMinTop;
+        }
+      }
+    }
     final accent = context.or.colors.accent;
     final tab = Semantics(
       button: true,
@@ -378,8 +394,8 @@ extension _VirtualKeys on _PhoneSessionPageState {
         ),
       ),
     );
-    // The menu sits beside the tab, kept on screen.
-    final menuTop = minTop;
+    // The menu sits beside the tab, kept clear of curved corners and bottom bar.
+    final menuTop = math.max(minTop, area.top + ORSpace.md);
     final menuBottom = math.max(pad.bottom, 0.0) + ORSpace.sm;
     final room = MediaQuery.sizeOf(context).height - menuTop - menuBottom;
     final along = room <= 0
@@ -402,7 +418,7 @@ extension _VirtualKeys on _PhoneSessionPageState {
       Positioned(
         key: const ValueKey('vk-tab-slot'),
         top: top,
-        left: area.left,
+        left: 0,
         child: _Entrance(
           delay: const Duration(milliseconds: 260),
           offset: const Offset(-tabWidth, 0),
@@ -413,7 +429,7 @@ extension _VirtualKeys on _PhoneSessionPageState {
         key: const ValueKey('vk-menu-slot'),
         top: menuTop,
         bottom: menuBottom,
-        left: area.left + tabWidth + ORSpace.sm,
+        left: math.max(area.left, tabWidth) + ORSpace.sm,
         child: Align(
           alignment: Alignment(-1, along * 2 - 1),
           child: AnimatedSwitcher(

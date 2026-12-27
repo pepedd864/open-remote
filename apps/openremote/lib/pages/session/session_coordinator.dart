@@ -11,6 +11,7 @@ import 'package:openremote_native/openremote_native.dart';
 
 import '../../keyboard.dart';
 import '../../strings.dart';
+import '../video_settings.dart';
 import 'app_launcher.dart';
 import 'remote_models.dart';
 import 'session_displays.dart';
@@ -205,6 +206,9 @@ class SessionCoordinator extends ChangeNotifier {
   bool _smooth = true;
   bool get smooth => _smooth;
 
+  bool _softwareDecode = false;
+  bool get softwareDecode => _softwareDecode;
+
   double _previewVolume = 80;
   double get previewVolume => _previewVolume;
 
@@ -263,6 +267,7 @@ class SessionCoordinator extends ChangeNotifier {
   VoidCallback? onSendSas;
   ValueChanged<int?>? onSetBitrate;
   ValueChanged<String>? onSetVideoCodec;
+  ValueChanged<bool>? onSetSoftwareDecode;
   ValueChanged<String>? onSetDisplayMode;
   VoidCallback? onAddVirtualDisplay;
   VoidCallback? onOpenUnlockDialog;
@@ -346,6 +351,14 @@ class SessionCoordinator extends ChangeNotifier {
     _preferredBitrate = preferences.read<int>('bitrate') ?? _preferredBitrate;
     _preferredStreamLimit = readStreamResolution(preferences.read<String>('streamLimit'));
     _smooth = preferences.read<bool>('smooth') ?? _smooth;
+    if (VideoChoice.supportsSoftwareDecode) {
+      unawaited(VideoChoice.softwareDecode().then((on) {
+        if (!_disposed && _softwareDecode != on) {
+          _softwareDecode = on;
+          _publishStates();
+        }
+      }));
+    }
     final inputUid = preferences.read<String>('microphoneInputUid');
     if (inputUid != null && inputUid.isNotEmpty) _micInputUid = inputUid;
     _preferencesReady = true;
@@ -471,6 +484,18 @@ class SessionCoordinator extends ChangeNotifier {
     _publishStates();
   }
 
+  void setSoftwareDecode(bool on) {
+    if (_softwareDecode == on) {
+      onMenuCloseRequested?.call();
+      return;
+    }
+    _softwareDecode = on;
+    unawaited(VideoChoice.setSoftwareDecode(on));
+    onMenuCloseRequested?.call();
+    onSetSoftwareDecode?.call(on);
+    _publishStates();
+  }
+
   void setPreferredBitrate(int? bitrate) {
     final saved = bitrate ?? 0;
     _preferredBitrate = saved;
@@ -482,7 +507,7 @@ class SessionCoordinator extends ChangeNotifier {
 
   void setPreferredStreamLimit(Size? limit) {
     _preferredStreamLimit = limit;
-    preferences.write('streamLimit', limit == null ? 'auto' : resolutionLabel(limit));
+    preferences.write('streamLimit', limit == null ? 'auto' : savedStreamResolution(limit));
     onMenuCloseRequested?.call();
     _publishStates();
   }
@@ -886,6 +911,8 @@ class SessionCoordinator extends ChangeNotifier {
         }
       case 'cmd.quality.smooth':
         setSmooth(command.args['on'] == true);
+      case 'cmd.quality.softwareDecode':
+        setSoftwareDecode(command.args['on'] == true);
       case 'cmd.display.select':
         if (command.args['displayId'] case final String id) {
           if (multiScreen.split) {
@@ -980,7 +1007,11 @@ class SessionCoordinator extends ChangeNotifier {
   void _onStatsChanged() {
     multiScreen.rtt = stats.value.rtt;
     mainViewportState.value = _buildMainViewportState();
-    sharedState.value = _buildSharedState();
+    final nextShared = _buildSharedState();
+    if (nextShared != sharedState.value) {
+      sharedState.value = nextShared;
+      unawaited(ipcHub.broadcastShared(nextShared));
+    }
   }
 
   void _onSubStateChanged() => _publishStates();
@@ -1091,6 +1122,7 @@ class SessionCoordinator extends ChangeNotifier {
       preferredBitrate: _preferredBitrate,
       preferredStreamLimit: _preferredStreamLimit,
       smooth: _smooth,
+      softwareDecode: _softwareDecode,
       remoteWindowsAvailable: remoteWindows.available,
       openWindowCount: remoteWindows.streams.length,
       canOpenFiles: _hasFilesHandler && _remote != null && _canControl,

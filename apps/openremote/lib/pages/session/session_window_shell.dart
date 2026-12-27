@@ -12,6 +12,9 @@ import 'package:openremote_native/openremote_native.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 
 import '../../strings.dart';
+import '../video_settings.dart';
+import 'bitrate_dialog.dart';
+import 'color_support_dialog.dart';
 import 'control_center.dart';
 import 'desktop_layout.dart';
 import 'floating_ball.dart';
@@ -1192,6 +1195,30 @@ class SessionWindowShellState extends State<SessionWindowShell> {
                   widget.client.dispatch(SessionCommand.setVideoCodec(codec)),
                 );
               },
+              softwareDecode: VideoChoice.supportsSoftwareDecode
+                  ? shared.softwareDecode
+                  : null,
+              onSoftwareDecode: VideoChoice.supportsSoftwareDecode
+                  ? (on) {
+                      closeMenu();
+                      unawaited(
+                        widget.client.dispatch(
+                          SessionCommand.setSoftwareDecode(on),
+                        ),
+                      );
+                    }
+                  : null,
+              onOpenCapabilities: () {
+                closeMenu();
+                unawaited(
+                  showVideoCapabilitiesDialog(
+                    context,
+                    data: VideoCapabilitiesViewData.fromStats(
+                      shared.sharedStats,
+                    ),
+                  ),
+                );
+              },
               screenPixels: widget.screenPixels ?? shared.sharedStats.native,
               savedResolution: shared.preferredStreamLimit,
               onResolution: (limit) {
@@ -1199,6 +1226,20 @@ class SessionWindowShellState extends State<SessionWindowShell> {
                 unawaited(
                   widget.client.dispatch(SessionCommand.setStreamLimit(limit)),
                 );
+              },
+              onCustomBitrate: () async {
+                closeMenu(restoreFocus: false);
+                final client = widget.client;
+                final selected = await showBitrateDialog(
+                  context,
+                  maximum: shared.sharedStats.maxBitrate,
+                  current: shared.sharedStats.bitrate,
+                );
+                if (!mounted || widget.client != client) return;
+                if (selected != null) {
+                  unawaited(client.dispatch(SessionCommand.setBitrate(selected)));
+                }
+                widget.onPictureFocusRequested?.call();
               },
               onBitrate: (bitrate) {
                 closeMenu();

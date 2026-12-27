@@ -129,6 +129,7 @@ type joinRequest struct {
 	account        bool
 	assist         bool
 	verified       bool
+	takeoverID     string // set only by the broker after this viewer's host approval
 	hostUser       string
 	hostDeviceID   string
 	hostName       string
@@ -198,6 +199,9 @@ func newServer(config ServerConfig) (http.Handler, *broker) {
 	mux.HandleFunc("PATCH /api/account/devices/{id}", b.renameAccountDevice)
 	mux.HandleFunc("DELETE /api/account/devices/{id}", b.removeAccountDevice)
 	mux.HandleFunc("POST /api/account/devices/{id}/takeover", b.takeOverDevice)
+	// New controllers must never accidentally invoke an older broker's
+	// unconditional disconnect endpoint.
+	mux.HandleFunc("POST /api/account/devices/{id}/takeover-request", b.takeOverDevice)
 	mux.HandleFunc("POST /api/account/devices/{id}/disconnect", b.disconnectDevice)
 	mux.HandleFunc("GET /api/account/devices/{id}/assist", b.getDeviceAssist)
 	mux.HandleFunc("PUT /api/account/devices/{id}/assist", b.updateDeviceAssist)
@@ -537,7 +541,9 @@ func (b *broker) controller(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if msg.Mode == ModeDisplay {
 			err = b.selectDisplay(id, msg, request)
-		} else {
+		} else if err = b.prepareTakeover(ctx, id, msg.Target, &request); err == nil && request.takeoverID != "" {
+			err = b.awaitHostRegistration(ctx, id, msg.Target, request)
+		} else if err == nil {
 			err = b.selectDevice(id, msg.Target, request)
 			if err == errAccountHostBusy && b.retrySameController(ctx, id, msg.Target, request) {
 				err = errAccountHostUnavailable
@@ -714,6 +720,7 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 	}
 	if host.send(ctx, Message{
 		Kind:          "request",
+		RequestID:     request.takeoverID,
 		Mode:          request.mode,
 		Profile:       request.profile,
 		Account:       request.account,
@@ -722,7 +729,7 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		Source:        request.source,
 		Requester:     request.requester,
 		RequesterUser: request.requesterUser,
-	}) != nil || viewer.send(ctx, Message{Kind: "waiting"}) != nil {
+	}) != nil || (request.takeoverID == "" && viewer.send(ctx, Message{Kind: "waiting"}) != nil) {
 		return
 	}
 	requested := time.Now()

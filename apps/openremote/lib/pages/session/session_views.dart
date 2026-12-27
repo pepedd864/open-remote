@@ -12,6 +12,7 @@ import 'package:openremote_ui/openremote_ui.dart';
 
 import '../../keyboard.dart';
 import 'session_coordinator.dart';
+import 'session_hint.dart';
 import 'session_ipc_protocol.dart';
 import 'session_viewport_canvas.dart';
 import 'session_window_shell.dart';
@@ -307,9 +308,10 @@ class _SessionViewState extends State<SessionEngineView> {
                 if (t == null) return const SizedBox.shrink();
                 Widget surface = Texture(textureId: t);
                 if (defaultTargetPlatform == TargetPlatform.windows) {
+                  final routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
                   surface = WindowsHdrViewport(
-                    visible: !menu && !vp.minimized && !vp.secureDesktop,
-                    exclusions: [ball, mic, network, pointerLockBanner],
+                    visible: routeCurrent && !menu && !vp.minimized && !vp.secureDesktop,
+                    exclusions: [ball, mic, network, pointerLockBanner, sessionHintKey],
                     onVisibility: (visible) {
                       if (nativeVisible == visible) return;
                       nativeVisible = visible;

@@ -180,6 +180,7 @@ func main() {
 		codecs := flags.String("codecs", "h264", "video codecs the native viewer can decode")
 		softCodecs := flags.String("soft-codecs", "", "those of -codecs decoded on the CPU")
 		flags.Parse(args)
+		scheduleViewer(ctx)
 		viewer.DecodableCodecs = hostio.ParseCodecs(*codecs)
 		viewer.SoftwareCodecs = hostio.ParseCodecs(*softCodecs)
 		err = viewer.Run(ctx, *origin, isLocalOrigin(*origin), os.Stdin, os.Stdout)
