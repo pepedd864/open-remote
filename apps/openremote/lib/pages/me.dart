@@ -40,12 +40,16 @@ class MePage extends StatelessWidget {
       showChevron: true,
       trailing: value == null
           ? null
-          : ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 170),
-              child: Text(
-                value,
-                overflow: TextOverflow.ellipsis,
-                style: t.label.copyWith(color: c.textTertiary),
+          : Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 170),
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.label.copyWith(color: c.textTertiary),
+                ),
               ),
             ),
       onTap: onTap ?? () {},

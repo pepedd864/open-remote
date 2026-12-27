@@ -209,14 +209,16 @@ class _AccountSecurityBodyState extends State<AccountSecurityBody> {
             icon: AppIcons.person,
             plainIcon: true,
             title: s.accountEmail,
-            trailing: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: MediaQuery.sizeOf(context).width * .52,
-              ),
-              child: Text(
-                g.userName,
-                overflow: TextOverflow.ellipsis,
-                style: t.label.copyWith(color: c.textTertiary),
+            trailing: Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 170),
+                child: Text(
+                  g.userName,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.label.copyWith(color: c.textTertiary),
+                ),
               ),
             ),
           ),

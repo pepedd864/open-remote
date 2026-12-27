@@ -55,14 +55,17 @@ class DeviceInfoPage extends StatelessWidget {
       title: k,
       onTap: onTap,
       showChevron: chevron,
-      trailing: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 220),
-        child: Text(
-          v,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.right,
-          style: t.body.copyWith(color: c.textSecondary),
+      trailing: Flexible(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 170),
+          child: Text(
+            v,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.right,
+            style: t.body.copyWith(color: c.textSecondary),
+          ),
         ),
       ),
     );
