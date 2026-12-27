@@ -248,6 +248,11 @@ type hostSession struct {
 	sessionState *hostio.QualityMessage
 	awdlRisk     *bool
 	lastChange   time.Time
+	// Full-quality reference picture requested after the encoder reaches the
+	// session ceiling; reset to low after a heavy-loss dip so recovery emits
+	// another one.
+	referenceKeyAt  time.Time
+	referenceKeyLow bool
 
 	diagnosticsTick *time.Ticker
 	bitrateTick     *time.Ticker

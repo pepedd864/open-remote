@@ -90,9 +90,12 @@ func sizeICEUDPConn(c interface {
 	SetReadBuffer(int) error
 	SetWriteBuffer(int) error
 }) {
-	if runtime.GOOS == "android" {
-		return
-	}
+	// Android apps default to a small kernel rmem_default (~200 KiB) and need
+	// this most: a single 30 Mbps keyframe arrives as a 300-650 KiB burst and
+	// overflows the socket before the viewer's read loop drains it, which
+	// reports loss, collapses GCC and leaves the decoder stuck on blurry
+	// references. setsockopt SO_RCVBUF is permitted without extra permission
+	// and the kernel clamps the request to rmem_max.
 	// strategy: S2
 	for _, size := range iceUDPBufferSizes {
 		if c.SetReadBuffer(size) == nil {
