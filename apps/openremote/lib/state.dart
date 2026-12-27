@@ -7,7 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, kReleaseMode, TargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, kReleaseMode, TargetPlatform, visibleForTesting;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -27,8 +27,10 @@ import 'host_name.dart';
 import 'mock.dart';
 import 'lan_directory.dart';
 import 'network_path.dart';
+import 'strings.dart';
 import 'logging/app_logger.dart';
 import 'logging/environment.dart' show denied, logSessionStart;
+import 'pages/video_settings.dart' show VideoChoice;
 import 'process_session_window.dart';
 import 'release_updates.dart';
 import 'second_display.dart';
@@ -165,6 +167,13 @@ class AppState extends ChangeNotifier {
   );
   ORClientFailure? _deviceSyncFailure;
   Timer? _poll;
+  // 30-second ticks between full reads while the server pushes changes.
+  static const _fullPollTicks = 20;
+  int _ticksToFullPoll = _fullPollTicks;
+  bool _pushOnline = false;
+  bool _notificationsFailed = false;
+  @visibleForTesting
+  set pushOnline(bool value) => _pushOnline = value;
   StreamSubscription<bool>? _pathSubscription;
   Timer? _directoryRetry;
   Timer? _directoryGrace;

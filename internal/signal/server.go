@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -54,9 +55,12 @@ type ServerConfig struct {
 	HostKey           string
 	Accounts          *AccountStore
 	Mailer            MailSender
-	// AdminEmails may use /admin (each needs two-factor sign-in on).
+	// AdminEmails may use /admin. Each needs two-factor sign-in on, unless
+	// AdminWithout2FA is set. An account that has it on must always use it.
+	AdminWithout2FA  bool
 	AdminEmails      []string
 	UpdatesDirectory string
+	ServerUpdate     ServerUpdateConfig
 	Compatibility    Compatibility
 	// FlutterWebDirectory optionally serves a separately built Flutter viewer.
 	// The embedded legacy client remains available at the root path.
@@ -81,6 +85,7 @@ type broker struct {
 	qrRequests     map[string]*qrRequest
 	captchas       *captchaStore
 	emailCodes     *emailCodeStore
+	inviteCodes    *emailCodeStore
 	resetCodes     *emailCodeStore
 	resetMailSlots chan struct{}
 	toolJobs       map[string]*toolJob
@@ -93,6 +98,10 @@ type broker struct {
 	started        time.Time
 	sessions       map[string]*activeSession
 	deviceUpdates  map[string]*deviceUpdate
+	shareMu        sync.Mutex
+	shareCounts    map[string]int
+	adminCache     adminCacheState
+	serverUpdates  *serverUpdateChecker
 }
 
 type room struct {
@@ -128,6 +137,7 @@ type joinRequest struct {
 
 type peer struct {
 	sourceIP string
+	shares   []string // what this connection counts against; see broker.claim
 	ws       *websocket.Conn
 	in       chan Message
 	done     chan struct{}
@@ -148,7 +158,7 @@ func newServer(config ServerConfig) (http.Handler, *broker) {
 		config: config, rooms: make(map[string]*room), attempts: make(map[string]map[string]int),
 		connections: make(chan struct{}, config.MaxConnections), devices: make(map[string]*liveDevice), takeovers: make(map[string]takeoverLease), watchers: make(map[*watcher]struct{}),
 		passwordChecks: make(chan struct{}, 4), qrRequests: make(map[string]*qrRequest),
-		captchas: newCaptchaStore(), emailCodes: newEmailCodeStore(),
+		captchas: newCaptchaStore(), emailCodes: newEmailCodeStore(), inviteCodes: newEmailCodeStore(),
 		resetCodes: newEmailCodeStore(), resetMailSlots: make(chan struct{}, 8),
 		toolJobs: make(map[string]*toolJob), toolTunnels: make(map[string]*toolTunnel),
 		toolStreams:    make(map[string]*toolStream),
@@ -158,6 +168,7 @@ func newServer(config ServerConfig) (http.Handler, *broker) {
 		started:        time.Now(),
 		sessions:       make(map[string]*activeSession),
 		deviceUpdates:  make(map[string]*deviceUpdate),
+		serverUpdates:  newServerUpdateChecker(config.ServerUpdate, config.Compatibility.ServerVersion),
 	}
 	if config.RelayStats != nil {
 		go b.pollRelay(*config.RelayStats)
@@ -273,29 +284,93 @@ func newServer(config ServerConfig) (http.Handler, *broker) {
 // file descriptor, so keep the service's LimitNOFILE above this.
 const DefaultMaxConnections = 1024
 
-func (b *broker) upgrade(w http.ResponseWriter, r *http.Request) (*peer, func()) {
+// minConnectionShare keeps a server with a low limit usable for a household.
+const minConnectionShare = 32
+
+// claim counts p against a share. One account or one public address may hold at
+// most a quarter of the connections, so neither can lock out everyone else.
+func (b *broker) claim(p *peer, share string) bool {
+	limit := max(minConnectionShare, cap(b.connections)/4)
+	b.shareMu.Lock()
+	defer b.shareMu.Unlock()
+	if b.shareCounts[share] >= limit {
+		kind, _, _ := strings.Cut(share, ":")
+		slog.Warn("connection_share_full", "ev", "connection_share_full", "share", kind, "limit", limit)
+		return false
+	}
+	if b.shareCounts == nil {
+		b.shareCounts = make(map[string]int)
+	}
+	b.shareCounts[share]++
+	p.shares = append(p.shares, share)
+	return true
+}
+
+func (b *broker) claimAccount(p *peer, user string) bool { return b.claim(p, "account:"+user) }
+
+func (b *broker) releaseShares(p *peer) {
+	b.shareMu.Lock()
+	defer b.shareMu.Unlock()
+	for _, share := range p.shares {
+		if b.shareCounts[share]--; b.shareCounts[share] <= 0 {
+			delete(b.shareCounts, share)
+		}
+	}
+	p.shares = nil
+}
+
+// addressShare is empty for an address that may stand for many users: a local
+// one is either a LAN client or a reverse proxy the server was not told about.
+// An IPv6 customer usually holds a whole /64.
+func addressShare(raw string) string {
+	ip, err := netip.ParseAddr(raw)
+	if err != nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return ""
+	}
+	if ip.Is6() {
+		network, _ := ip.Prefix(64)
+		return "ip:" + network.String()
+	}
+	return "ip:" + ip.String()
+}
+
+func refuseFull(w http.ResponseWriter) {
+	w.Header().Set(sigproto.ReasonHeader, sigproto.ErrServerFull)
+	w.Header().Set("Retry-After", "10")
+	http.Error(w, "服务器连接数已满", http.StatusServiceUnavailable)
+}
+
+// upgrade opens the WebSocket. user is the signed-in account, or empty when
+// only the first message tells; the caller then calls claimAccount.
+func (b *broker) upgrade(w http.ResponseWriter, r *http.Request, user string) (*peer, func()) {
 	select {
 	case b.connections <- struct{}{}:
 	default:
 		slog.Warn("connections_full", "ev", "connections_full", "limit", cap(b.connections))
-		w.Header().Set(sigproto.ReasonHeader, sigproto.ErrServerFull)
-		w.Header().Set("Retry-After", "10")
-		http.Error(w, "服务器连接数已满", http.StatusServiceUnavailable)
+		refuseFull(w)
+		return nil, nil
+	}
+	// Buffer enough incoming messages to absorb a burst of up to 64 initial
+	// trickle ICE candidates (see restartExchange) plus control messages
+	// without readLoop disconnecting the peer on backpressure.
+	p := &peer{sourceIP: b.clientIP(r), in: make(chan Message, 72), done: make(chan struct{})}
+	release := func() { b.releaseShares(p); <-b.connections }
+	address := addressShare(p.sourceIP)
+	if address != "" && !b.claim(p, address) || user != "" && !b.claimAccount(p, user) {
+		release()
+		refuseFull(w)
 		return nil, nil
 	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
-		<-b.connections
+		release()
 		return nil, nil
 	}
 	conn.SetReadLimit(messageLimit)
 	ctx, cancel := context.WithCancel(r.Context())
-	// Buffer enough incoming messages to absorb a burst of up to 64 initial
-	// trickle ICE candidates (see restartExchange) plus control messages
-	// without readLoop disconnecting the peer on backpressure.
-	p := &peer{sourceIP: b.clientIP(r), ws: conn, in: make(chan Message, 72), done: make(chan struct{})}
+	p.ws = conn
 	go p.readLoop(ctx)
-	return p, func() { cancel(); conn.CloseNow(); <-b.connections }
+	return p, func() { cancel(); conn.CloseNow(); release() }
 }
 
 func (p *peer) readLoop(ctx context.Context) {
@@ -374,7 +449,7 @@ func (b *broker) host(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	p, closeConn := b.upgrade(w, r)
+	p, closeConn := b.upgrade(w, r, "")
 	if p == nil {
 		return
 	}
@@ -417,7 +492,7 @@ func (b *broker) controller(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "尝试次数过多", http.StatusTooManyRequests)
 		return
 	}
-	p, closeConn := b.upgrade(w, r)
+	p, closeConn := b.upgrade(w, r, "")
 	if p == nil {
 		return
 	}
@@ -448,6 +523,10 @@ func (b *broker) controller(w http.ResponseWriter, r *http.Request) {
 		id, ok := b.config.Accounts.authenticate(authorization)
 		if !ok || msg.Code != "" || msg.AssistTarget != "" {
 			p.send(ctx, Message{Kind: "error", Error: "请登录后再连接账号设备"})
+			return
+		}
+		if !b.claimAccount(p, id.User) {
+			p.send(ctx, Message{Kind: "error", Error: "服务器连接数已满", ErrorCode: sigproto.ErrServerFull})
 			return
 		}
 		if msg.ResumeID != "" {
@@ -513,6 +592,10 @@ func (b *broker) controller(w http.ResponseWriter, r *http.Request) {
 		id, ok := b.config.Accounts.authenticate(authorization)
 		if !ok || msg.Code != "" {
 			p.send(ctx, Message{Kind: "error", Error: "请登录后再发起远程协助"})
+			return
+		}
+		if !b.claimAccount(p, id.User) {
+			p.send(ctx, Message{Kind: "error", Error: "服务器连接数已满", ErrorCode: sigproto.ErrServerFull})
 			return
 		}
 		request := joinRequest{restart: msg.ICERestart, viewer: p, mode: msg.Mode, profile: msg.Profile, relayOnly: msg.RelayOnly, source: msg.Source, done: make(chan struct{})}
@@ -620,6 +703,15 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		viewer.send(ctx, Message{Kind: "error", Error: "账号登录已失效"})
 		return
 	}
+	relayOK, relayMode := b.relayAllowed(request)
+	if (b.config.RelayOnly || request.relayOnly) && !relayOK {
+		msg := "当前账号不允许使用中继"
+		if b.config.RelayDisabled {
+			msg = "服务器已禁用中继"
+		}
+		_ = viewer.send(ctx, Message{Kind: "error", Error: msg, ErrorCode: sigproto.ErrRelayDisabled})
+		return
+	}
 	if host.send(ctx, Message{
 		Kind:          "request",
 		Mode:          request.mode,
@@ -667,7 +759,6 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		viewer.send(ctx, Message{Kind: "error", Error: "被控端拒绝连接或确认超时"})
 		return
 	}
-	b.logger().Info("session_approved", "ev", "session_approved", "sessionKind", sessionKind(request), "mode", approval.Mode, "waitMs", time.Since(requested).Milliseconds())
 	if request.valid != nil && !request.valid() {
 		viewer.send(ctx, Message{Kind: "error", Error: "账号登录已失效"})
 		return
@@ -677,12 +768,27 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		expires := time.Now().Add(b.config.MaxSession + 10*time.Minute)
 		hostICE, viewerICE = b.config.IssueICE(expires), b.config.IssueICE(expires)
 	}
-	if request.relayOnly && (!sigproto.HasTURN(hostICE) || !sigproto.HasTURN(viewerICE)) {
-		_ = viewer.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
-		_ = host.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
+	relayOK, relayMode = b.relayAllowed(request)
+	relayForced := b.config.RelayOnly || request.relayOnly
+	if !relayOK {
+		if relayForced {
+			msg := "当前账号不允许使用中继"
+			if b.config.RelayDisabled {
+				msg = "服务器已禁用中继"
+			}
+			_ = viewer.send(ctx, Message{Kind: "error", Error: msg, ErrorCode: sigproto.ErrRelayDisabled})
+			_ = host.send(ctx, Message{Kind: "error", Error: msg, ErrorCode: sigproto.ErrRelayDisabled})
+			return
+		}
+		hostICE, viewerICE = withoutTURN(hostICE), withoutTURN(viewerICE)
+	}
+	if relayForced && (!sigproto.HasTURN(hostICE) || !sigproto.HasTURN(viewerICE)) {
+		_ = viewer.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转", ErrorCode: sigproto.ErrRelayDisabled})
+		_ = host.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转", ErrorCode: sigproto.ErrRelayDisabled})
 		return
 	}
-	approved := Message{Kind: "accepted", ICERestart: request.restart && approval.ICERestart && (approval.Mode == ModeControl || approval.Mode == ModeView), Mode: approval.Mode, Profile: request.profile, RelayOnly: b.config.RelayOnly || request.relayOnly, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: approval.Files}
+	b.logger().Info("session_approved", "ev", "session_approved", "sessionKind", sessionKind(request), "mode", approval.Mode, "relayPolicy", relayMode, "relayOnly", relayForced, "waitMs", time.Since(requested).Milliseconds())
+	approved := Message{Kind: "accepted", ICERestart: request.restart && approval.ICERestart && (approval.Mode == ModeControl || approval.Mode == ModeView), Mode: approval.Mode, Profile: request.profile, RelayOnly: relayForced, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: approval.Files}
 	approved.Trickle = request.trickle && approval.Trickle && request.account && !request.assist && approved.ICERestart
 	request.handoff = request.handoff && approval.Handoff
 	ticket, attach, unregister := b.enableHandoff(request, approved)
@@ -758,7 +864,7 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 	// Without a relay an unreachable pair fails after about 11 seconds. Name the
 	// reason before the viewer gives up: released viewers cannot tell it.
 	var unreachable <-chan time.Time
-	if b.config.RelayDisabled && b.hostReportsPath(request) {
+	if !relayOK && b.hostReportsPath(request) {
 		timer := time.NewTimer(directTimeout)
 		defer timer.Stop()
 		unreachable = timer.C
@@ -915,6 +1021,26 @@ func ping(ctx context.Context, p *peer) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return p.ws.Ping(ctx)
+}
+
+// withoutTURN keeps only non-TURN URLs from an ICE server list.
+func withoutTURN(servers []ICEServer) []ICEServer {
+	out := make([]ICEServer, 0, len(servers))
+	for _, server := range servers {
+		urls := make([]string, 0, len(server.URLs))
+		for _, raw := range server.URLs {
+			lower := strings.ToLower(raw)
+			if strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:") {
+				continue
+			}
+			urls = append(urls, raw)
+		}
+		if len(urls) == 0 {
+			continue
+		}
+		out = append(out, ICEServer{URLs: urls})
+	}
+	return out
 }
 
 func ValidateICEURL(raw, scheme string) error {

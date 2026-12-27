@@ -197,8 +197,55 @@ extension _SessionStage on _PhoneSessionPageState {
                   ],
                 ),
         ),
-        if (!_lockPortraitOnExit && _hasPeripherals && !_hintDismissed && !_inPip)
+        if (_mouseLockHintTimer?.isActive == true && !_inPip)
           Positioned(
+            // Keep the adjacent panel and dock animations mounted on expiry.
+            key: const ValueKey('mouse-lock-overlay'),
+            top: rawSafe.top + 8,
+            left: rawSafe.left + 12,
+            right: (landscape ? sideRight : rawSafe.right) + 12,
+            child: IgnorePointer(
+              child: Center(
+                child: Semantics(
+                  liveRegion: true,
+                  child: SessionCardSurface(
+                    key: const ValueKey('pointer-capture-hint'),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _lastAnnouncedLock ? Icons.mouse_outlined : Icons.lock_open_rounded,
+                          size: 14,
+                          color: Colors.white,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            _lastAnnouncedLock ? s.mouseLocked : s.mouseUnlocked,
+                            style: context.or.text.body.copyWith(
+                              fontSize: 12,
+                              height: 1.33,
+                              fontWeight: FontWeight.w500,
+                              color: Colors.white,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        else if (!_lockPortraitOnExit &&
+            _hasPeripherals &&
+            !_immersiveMouse.canToggle &&
+            !_hintDismissed &&
+            !_inPip)
+          Positioned(
+            key: const ValueKey('peripheral-names-overlay'),
             top: rawSafe.top + 8,
             left: 48,
             right: 48,
@@ -210,10 +257,7 @@ extension _SessionStage on _PhoneSessionPageState {
                   child: Text(
                     [
                       ?devices.primaryKeyboardName,
-                      if (_immersiveMouse.platformCaptured)
-                        s.mouseCaptureHint
-                      else
-                        ?devices.primaryMouseName,
+                      ?devices.primaryMouseName,
                       '×',
                     ].join(' · '),
                     style: const TextStyle(color: Colors.white),
@@ -360,6 +404,7 @@ extension _SessionStage on _PhoneSessionPageState {
         void moveCursor(Offset delta) =>
             _moveCursorByPixels(delta, viewport, base);
         final controls = _controlAllowed && !_inPip;
+        final nativeTouchStage = _nativeTouchActive;
         final showLocalCursor = _usesLocalCursor && _controlAllowed;
 
         return ClipRect(
@@ -375,124 +420,150 @@ extension _SessionStage on _PhoneSessionPageState {
                       PointerDeviceKind.touch,
                       PointerDeviceKind.stylus,
                     },
-                    onScaleStart: (d) {
-                      // Flutter also feeds pan/zoom into ScaleGestureRecognizer,
-                      // even with supportedDevices restricted to touch/stylus.
-                      _trackpadScale = d.kind == PointerDeviceKind.trackpad;
-                      if (_trackpadScale) return;
-                      _scaleStartZoom = _zoom;
-                      _scaleStartPan = _pan;
-                      _scaleStartFocal = d.localFocalPoint;
-                      _lastFocal = d.localFocalPoint;
-                      _twoFingerGesture = null;
-                      _touchDragging = false;
-                      if (controls &&
-                          _m.touchMode &&
-                          !_stageHadMultiplePointers &&
-                          d.pointerCount == 1) {
-                        _twoFingerTap.reset();
-                        final p = _stageToRemote(_stageTouchOrigin, screen);
-                        _m.cursor = p;
-                        _sendMove(p);
-                        _sendButton(0, down: true);
-                        _touchDragging = true;
-                      }
-                    },
-                    onScaleUpdate: (d) {
-                      if (_trackpadScale) return;
-                      if (d.pointerCount >= 2) {
-                        if (_touchDragging) {
-                          _sendButton(0, down: false);
-                          _touchDragging = false;
-                        }
-                        final travel = d.localFocalPoint - _scaleStartFocal;
-                        // Classify once so a scroll cannot turn into a zoom mid-swipe.
-                        if (_twoFingerGesture == null) {
-                          if (!controls || (d.scale - 1).abs() > 0.08) {
-                            _twoFingerGesture = _TwoFingerGesture.zoom;
-                          } else if (travel.distance >= 8) {
-                            _twoFingerGesture = _TwoFingerGesture.scroll;
-                          }
-                        }
-                        if (_twoFingerGesture != null) {
-                          _twoFingerTap.reset();
-                        }
-                        if (_twoFingerGesture == _TwoFingerGesture.zoom) {
-                          final nextZoom = (_scaleStartZoom * d.scale).clamp(
-                            1.0,
-                            4.0,
-                          );
-                          final nextPan = _clampPan(
-                            _scaleStartPan + travel,
-                            viewport,
-                            base,
-                            nextZoom,
-                          );
-                          _setState(() {
-                            if (nextZoom != _zoom) {
-                              _zoomIndicatorTimer?.cancel();
-                              _showZoomIndicator = true;
-                            }
-                            _zoom = nextZoom;
-                            _pan = nextZoom <= 1.01 ? Offset.zero : nextPan;
-                          });
-                        } else if (_twoFingerGesture ==
-                            _TwoFingerGesture.scroll) {
-                          final delta = d.localFocalPoint - _lastFocal;
-                          const scrollGain = 3.5;
-                          _sendWheel(
-                            (-delta.dx * scrollGain).round(),
-                            (-delta.dy * scrollGain).round(),
-                          );
-                          _lastFocal = d.localFocalPoint;
-                        }
-                        return;
-                      }
-
-                      // Single finger.
-                      if (_stageHadMultiplePointers) return;
-                      if (!controls) {
-                        // In view-only mode, single finger pans when zoomed in.
-                        if (_zoom > 1.02) {
-                          _setState(
-                            () => _pan = _clampPan(
-                              _pan + d.focalPointDelta,
-                              viewport,
-                              base,
-                              _zoom,
-                            ),
-                          );
-                        }
-                        return;
-                      }
-                      if (_m.touchMode) {
-                        final p = _stageToRemote(d.localFocalPoint, screen);
-                        _m.cursor = p;
-                        _sendMove(p);
-                      } else {
-                        moveCursor(d.focalPointDelta);
-                      }
-                    },
-                    onScaleEnd: (_) {
-                      if (_trackpadScale) return;
-                      if (_twoFingerGesture == _TwoFingerGesture.zoom &&
-                          _showZoomIndicator) {
-                        _zoomIndicatorTimer?.cancel();
-                        _zoomIndicatorTimer = Timer(
-                          const Duration(milliseconds: 600),
-                          () {
-                            if (mounted) {
-                              _setState(() => _showZoomIndicator = false);
+                    onScaleStart: nativeTouchStage
+                        ? null
+                        : (d) {
+                            // Flutter also feeds pan/zoom into ScaleGestureRecognizer,
+                            // even with supportedDevices restricted to touch/stylus.
+                            _trackpadScale =
+                                d.kind == PointerDeviceKind.trackpad;
+                            if (_trackpadScale) return;
+                            _scaleStartZoom = _zoom;
+                            _scaleStartPan = _pan;
+                            _scaleStartFocal = d.localFocalPoint;
+                            _lastFocal = d.localFocalPoint;
+                            _twoFingerGesture = null;
+                            _touchDragging = false;
+                            if (controls &&
+                                _m.touchMode &&
+                                !_isZoomed &&
+                                !_stageHadMultiplePointers &&
+                                d.pointerCount == 1) {
+                              _twoFingerTap.reset();
+                              final p = _stageToRemote(
+                                _stageTouchOrigin,
+                                screen,
+                              );
+                              _m.cursor = p;
+                              _sendMove(p);
+                              _sendButton(0, down: true);
+                              _touchDragging = true;
                             }
                           },
-                        );
-                      }
-                      if (_touchDragging) {
-                        _sendButton(0, down: false);
-                        _touchDragging = false;
-                      }
-                    },
-                    onTapUp: !controls
+                    onScaleUpdate: nativeTouchStage
+                        ? null
+                        : (d) {
+                            if (_trackpadScale) return;
+                            if (d.pointerCount >= 2) {
+                              if (_touchDragging) {
+                                _sendButton(0, down: false);
+                                _touchDragging = false;
+                              }
+                              final travel =
+                                  d.localFocalPoint - _scaleStartFocal;
+                              // Classify once so a scroll cannot turn into a zoom mid-swipe.
+                              if (_twoFingerGesture == null) {
+                                if (!controls || (d.scale - 1).abs() > 0.08) {
+                                  _twoFingerGesture = _TwoFingerGesture.zoom;
+                                } else if (travel.distance >= 8) {
+                                  _twoFingerGesture = _TwoFingerGesture.scroll;
+                                }
+                              }
+                              if (_twoFingerGesture != null) {
+                                _twoFingerTap.reset();
+                              }
+                              if (_twoFingerGesture == _TwoFingerGesture.zoom) {
+                                final nextZoom = (_scaleStartZoom * d.scale)
+                                    .clamp(1.0, 4.0);
+                                final nextPan = _clampPan(
+                                  _scaleStartPan + travel,
+                                  viewport,
+                                  base,
+                                  nextZoom,
+                                );
+                                _setState(() {
+                                  if (nextZoom != _zoom) {
+                                    _zoomIndicatorTimer?.cancel();
+                                    _showZoomIndicator = true;
+                                  }
+                                  _zoom = nextZoom;
+                                  _pan = nextZoom <= 1.01
+                                      ? Offset.zero
+                                      : nextPan;
+                                });
+                              } else if (_twoFingerGesture ==
+                                  _TwoFingerGesture.scroll) {
+                                final delta = d.localFocalPoint - _lastFocal;
+                                const scrollGain = 7.0;
+                                _sendWheel(
+                                  (-delta.dx * scrollGain).round(),
+                                  (-delta.dy * scrollGain).round(),
+                                );
+                                _lastFocal = d.localFocalPoint;
+                              }
+                              return;
+                            }
+
+                            // Single finger.
+                            if (_stageHadMultiplePointers) return;
+                            if (!controls) {
+                              // In view-only mode, single finger pans when zoomed in.
+                              if (_isZoomed) {
+                                _setState(
+                                  () => _pan = _clampPan(
+                                    _pan + d.focalPointDelta,
+                                    viewport,
+                                    base,
+                                    _zoom,
+                                  ),
+                                );
+                              }
+                              return;
+                            }
+                            if (_m.touchMode) {
+                              if (_touchDragging) {
+                                final p = _stageToRemote(
+                                  d.localFocalPoint,
+                                  screen,
+                                );
+                                _m.cursor = p;
+                                _sendMove(p);
+                              } else if (_isZoomed) {
+                                _setState(
+                                  () => _pan = _clampPan(
+                                    _pan + d.focalPointDelta,
+                                    viewport,
+                                    base,
+                                    _zoom,
+                                  ),
+                                );
+                              }
+                            } else {
+                              moveCursor(d.focalPointDelta);
+                            }
+                          },
+                    onScaleEnd: nativeTouchStage
+                        ? null
+                        : (_) {
+                            if (_trackpadScale) return;
+                            if (_twoFingerGesture == _TwoFingerGesture.zoom &&
+                                _showZoomIndicator) {
+                              _zoomIndicatorTimer?.cancel();
+                              _zoomIndicatorTimer = Timer(
+                                const Duration(milliseconds: 600),
+                                () {
+                                  if (mounted) {
+                                    _setState(() => _showZoomIndicator = false);
+                                  }
+                                },
+                              );
+                            }
+                            if (_touchDragging) {
+                              _sendButton(0, down: false);
+                              _touchDragging = false;
+                            }
+                          },
+                    onTapUp: !controls || nativeTouchStage
                         ? null
                         : (d) {
                             if (_stageHadMultiplePointers) return;
@@ -506,7 +577,8 @@ extension _SessionStage on _PhoneSessionPageState {
                           },
                     child: const ColoredBox(color: Colors.black),
                   ),
-                  holdDrag: controls && !_m.touchMode,
+                  holdDrag:
+                      controls && !nativeTouchStage && (!_m.touchMode || _isZoomed),
                   screen: screen,
                   moveCursor: moveCursor,
                 ),
@@ -520,9 +592,12 @@ extension _SessionStage on _PhoneSessionPageState {
                     completed: _skipEntrance,
                     duration: const Duration(milliseconds: 520),
                     scale: _live ? 1.06 : 1.03,
-                    child: _remotePicture(
-                      screen.shift(-viewport.topLeft),
-                      showLocalCursor: showLocalCursor,
+                    child: StatsPicture(
+                      key: _statsPicture,
+                      child: _remotePicture(
+                        screen.shift(-viewport.topLeft),
+                        showLocalCursor: showLocalCursor,
+                      ),
                     ),
                   ),
                 ),
@@ -532,7 +607,8 @@ extension _SessionStage on _PhoneSessionPageState {
                   left: leftOverlay,
                   top: topOverlay,
                   right: rightOverlay,
-                  child: _phase == RemotePhase.switching && !_connectionCovered
+                  child: _phase == RemotePhase.switching && !_connectionCovered &&
+                          (_switchingToControl || !_firstConnection)
                       ? (_switchingToControl
                             ? ReconnectOverlay(
                                 key: const ValueKey(
@@ -568,7 +644,8 @@ extension _SessionStage on _PhoneSessionPageState {
                                 error: _error,
                                 detail: _recovery.detail,
                                 notice: _connectionCovered && notice?.opening != true ? notice : null,
-                                reconnecting: _videoSize != null || widget.connection.generation > 0,
+                                reconnecting: _connectedOnce || widget.connection.generation > 0,
+                                connected: _connectedOnce,
                                 diagnosticsLabel: _diagnostics == null && _phase != RemotePhase.failed
                                     ? null
                                     : _copyDiagnosticsLabel,
@@ -601,6 +678,7 @@ extension _SessionStage on _PhoneSessionPageState {
                   left: leftOverlay + ORSpace.md,
                   top: topOverlay + ORSpace.md,
                   child: SessionNetworkOverlay(
+                    picture: _statsPicture,
                     stats: _live
                         ? _hudStats
                         : sessionNetworkPreviewStats.copyWith(since: _since),
@@ -840,7 +918,6 @@ extension _SessionStage on _PhoneSessionPageState {
   Widget _remotePicture(Rect screen, {required bool showLocalCursor}) {
     final picture = _held?.viewer ?? _viewer;
     final hdr = _held?.hdr ?? _showHDR;
-    final snapshot = _phase == RemotePhase.switching ? _backgroundFrame : null;
     final mobileWindowTex = _remoteWindows.activeMobileTextureId;
     return Stack(
       clipBehavior: Clip.none,
@@ -853,7 +930,6 @@ extension _SessionStage on _PhoneSessionPageState {
                 _live &&
                     !_connectionCovered &&
                     (mobileWindowTex != null ||
-                        snapshot != null ||
                         (picture != null &&
                             (_held != null || _videoSize != null)))
                 ? Stack(
@@ -864,44 +940,48 @@ extension _SessionStage on _PhoneSessionPageState {
                           textureId: mobileWindowTex,
                           filterQuality: FilterQuality.medium,
                         )
-                      else if (snapshot != null)
-                        RawImage(image: snapshot, fit: BoxFit.fill)
                       else if ((_held == null ? _multiScreen.merged : _held!.screens) case final layout?)
                         MultiScreenPicture(layout: layout, mainTexture: picture!.textureId)
                       else if (hdr && defaultTargetPlatform == TargetPlatform.iOS)
-                        UiKitView(
-                          key: ValueKey(picture!.id),
-                          viewType: 'openremote_native/hdr',
-                          creationParams: picture.id,
-                          creationParamsCodec: const StandardMessageCodec(),
-                          hitTestBehavior:
-                              PlatformViewHitTestBehavior.transparent,
+                        StatsNativeVideo(
+                          id: picture!.id,
+                          child: UiKitView(
+                            key: ValueKey(picture.id),
+                            viewType: 'openremote_native/hdr',
+                            creationParams: picture.id,
+                            creationParamsCodec: const StandardMessageCodec(),
+                            hitTestBehavior:
+                                PlatformViewHitTestBehavior.transparent,
+                          ),
                         )
                       else if (hdr &&
                           defaultTargetPlatform == TargetPlatform.android)
-                        PlatformViewLink(
-                          key: ValueKey(picture!.id),
-                          viewType: 'openremote_native/hdr',
-                          surfaceFactory: (context, controller) =>
-                              AndroidViewSurface(
-                                controller: controller as AndroidViewController,
-                                gestureRecognizers: const {},
-                                hitTestBehavior:
-                                    PlatformViewHitTestBehavior.transparent,
-                              ),
-                          onCreatePlatformView: (params) =>
-                              PlatformViewsService.initExpensiveAndroidView(
-                                  id: params.id,
-                                  viewType: params.viewType,
-                                  layoutDirection: Directionality.of(context),
-                                  creationParams: picture.id,
-                                  creationParamsCodec:
-                                      const StandardMessageCodec(),
-                                )
-                                ..addOnPlatformViewCreatedListener(
-                                  params.onPlatformViewCreated,
-                                )
-                                ..create(),
+                        StatsNativeVideo(
+                          id: picture!.id,
+                          child: PlatformViewLink(
+                            key: ValueKey(picture.id),
+                            viewType: 'openremote_native/hdr',
+                            surfaceFactory: (context, controller) =>
+                                AndroidViewSurface(
+                                  controller: controller as AndroidViewController,
+                                  gestureRecognizers: const {},
+                                  hitTestBehavior:
+                                      PlatformViewHitTestBehavior.transparent,
+                                ),
+                            onCreatePlatformView: (params) =>
+                                PlatformViewsService.initExpensiveAndroidView(
+                                    id: params.id,
+                                    viewType: params.viewType,
+                                    layoutDirection: Directionality.of(context),
+                                    creationParams: picture.id,
+                                    creationParamsCodec:
+                                        const StandardMessageCodec(),
+                                  )
+                                  ..addOnPlatformViewCreatedListener(
+                                    params.onPlatformViewCreated,
+                                  )
+                                  ..create(),
+                          ),
                         )
                       else if (picture != null)
                         Texture(

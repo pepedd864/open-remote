@@ -16,6 +16,8 @@ import 'package:openremote_app/release_installer.dart';
 import 'package:openremote_app/release_updates.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'unsigned_feed.dart';
+
 Map<String, Object> release(
   String tag, {
   bool preview = false,
@@ -41,7 +43,7 @@ ReleaseUpdates updater(
   Future<void> Function(Duration)? retryDelay,
   Future<bool> Function(Uri)? openExternalUrl,
 }) => ReleaseUpdates(
-  client: client,
+  client: UnsignedFeed(client),
   installedBuild: () async => PackageInfo(
     appName: 'OpenRemote',
     packageName: 'org.openremote.app',
@@ -213,6 +215,42 @@ void main() {
       expect(supported.showUpdateNotice, isFalse);
     },
   );
+
+  test('a custom source must use HTTPS or loopback', () async {
+    for (final (source, host) in [
+      ('https://updates.example.com/app', 'updates.example.com'),
+      ('http://127.0.0.1:18080', '127.0.0.1'),
+      ('http://updates.example.com', null),
+      ('http://192.168.1.5:8080', null),
+      ('http://localhost.example.com', null),
+      ('updates.example.com', null),
+    ]) {
+      final hosts = <String>[];
+      final updates = ReleaseUpdates(
+        platform: TargetPlatform.windows,
+        updateBaseUrl: source,
+        installedBuild: () async => PackageInfo(
+          appName: 'OpenRemote',
+          packageName: 'openremote_app',
+          version: '0.1.9',
+          buildNumber: '106',
+        ),
+        client: MockClient((request) async {
+          hosts.add(request.url.host);
+          return http.Response('[]', 200);
+        }),
+      );
+      await updates.check();
+      // A rejected source must not fall back to the official one either.
+      expect(hosts, [?host], reason: source);
+      expect(
+        updates.status == UpdateStatus.unavailable,
+        host == null,
+        reason: source,
+      );
+      updates.dispose();
+    }
+  });
 
   test('withdrawn installed tag prompts even without its assets', () async {
     final updates = fromFeed([

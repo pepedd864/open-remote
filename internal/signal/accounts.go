@@ -8,7 +8,6 @@ package signal
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -18,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	sigproto "github.com/pepedd864/open-remote/internal/signal/proto"
 )
@@ -79,13 +77,24 @@ func (b *broker) createCaptcha(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, challenge)
 }
 
+func (b *broker) canRegister(w http.ResponseWriter) bool {
+	if !b.config.Accounts.registrationAllowed() {
+		accountError(w, 403, errRegistrationClosed.Error())
+		return false
+	}
+	if b.config.Mailer == nil {
+		accountError(w, 503, "服务器未配置邮件服务，暂不支持注册")
+		return false
+	}
+	return true
+}
+
 func (b *broker) sendRegisterCode(w http.ResponseWriter, r *http.Request) {
 	if b.config.Accounts == nil {
 		accountError(w, 404, "服务器未启用账号功能")
 		return
 	}
-	if b.config.Mailer == nil {
-		accountError(w, 503, "服务器未配置邮件服务，暂不支持注册")
+	if !b.canRegister(w) {
 		return
 	}
 	if !b.admit("email_code", b.requestIP(r)) {
@@ -115,10 +124,6 @@ func (b *broker) sendRegisterCode(w http.ResponseWriter, r *http.Request) {
 		accountError(w, 503, "账号服务暂不可用")
 		return
 	}
-	if exists {
-		accountError(w, 409, errAccountExists.Error())
-		return
-	}
 	code, err := b.emailCodes.beginSend(email, now)
 	if errors.Is(err, errEmailCodeRate) {
 		accountError(w, 429, err.Error())
@@ -128,7 +133,19 @@ func (b *broker) sendRegisterCode(w http.ResponseWriter, r *http.Request) {
 		accountError(w, 503, "邮件服务繁忙，请稍后再试")
 		return
 	}
-	if err := b.config.Mailer.SendVerificationCode(r.Context(), email, code, emailCodeTTL); err != nil {
+	if !b.canRegister(w) {
+		_, _ = b.emailCodes.finishSend(email, "", now, false)
+		return
+	}
+	// An address that has an account gets the same answer, cooldown and wait.
+	// An empty code leaves nothing that could complete a sign-up.
+	if exists {
+		code = ""
+		err = b.config.Mailer.SendAccountExists(r.Context(), email)
+	} else {
+		err = b.config.Mailer.SendVerificationCode(r.Context(), email, code, emailCodeTTL)
+	}
+	if err != nil {
 		log.Printf("send verification email failed: %v", err)
 		_, _ = b.emailCodes.finishSend(email, "", time.Now(), false)
 		accountError(w, 503, "验证码发送失败，请稍后重试")
@@ -171,48 +188,36 @@ func (b *broker) accountCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/accounts/register" {
-		if b.config.Mailer == nil {
-			accountError(w, 503, "服务器未配置邮件服务，暂不支持注册")
-			return
-		}
 		user := canonicalUser(input.User)
-		if !validEmail(user) {
-			accountError(w, 400, "请输入有效的邮箱地址")
+		if err := validateNewAccount(user, input.Password); err != nil {
+			accountError(w, 400, err.Error())
 			return
 		}
-		if n := utf8.RuneCountInString(input.Password); n < MinPasswordLength || n > MaxPasswordLength {
-			accountError(w, 400, fmt.Sprintf("密码需为 %d–%d 位", MinPasswordLength, MaxPasswordLength))
-			return
-		}
-		if !emailCodeRule.MatchString(strings.TrimSpace(input.Code)) {
-			accountError(w, 400, "请输入 6 位邮箱验证码")
-			return
-		}
-		exists, err := b.config.Accounts.exists(user)
-		if err != nil {
-			accountError(w, 503, "账号服务暂不可用")
-			return
-		}
-		if exists {
-			accountError(w, 409, errAccountExists.Error())
-			return
-		}
-		if !b.emailCodes.verifyAndConsume(user, input.Code, time.Now()) {
-			accountError(w, 400, "邮箱验证码错误或已过期")
-			return
-		}
-		if err := b.config.Accounts.registerFrom(input, b.clientIP(r)); err != nil {
-			if errors.Is(err, errAccountExists) {
-				accountError(w, 409, err.Error())
-			} else if errors.Is(err, errAccountsFull) {
-				accountError(w, 503, err.Error())
-			} else {
-				accountError(w, 400, err.Error())
+		// The code comes first: only the mailbox owner may learn that the
+		// address already has an account.
+		b.config.Accounts.deleteMu.RLock()
+		defer b.config.Accounts.deleteMu.RUnlock()
+		invited := b.inviteCodes != nil && b.inviteCodes.verifyAndConsume(user, input.Code, time.Now())
+		if !invited {
+			if !b.canRegister(w) {
+				return
 			}
+			if !emailCodeRule.MatchString(strings.TrimSpace(input.Code)) {
+				accountError(w, 400, "请输入 6 位邮箱验证码")
+				return
+			}
+			if !b.emailCodes.verifyAndConsume(user, input.Code, time.Now()) {
+				accountError(w, 400, "邮箱验证码错误或已过期")
+				return
+			}
+		}
+		version, err := b.config.Accounts.registerFrom(input, b.clientIP(r), invited)
+		if err != nil {
+			createAccountError(w, err)
 			return
 		}
 		b.config.Accounts.audit(AuditEvent{Type: "register", User: user, IP: b.clientIP(r)})
-		session, err := b.config.Accounts.createSessionFrom(user, input.Device, "", b.clientIP(r), false)
+		session, err := b.config.Accounts.createSessionFrom(user, input.Device, version, b.clientIP(r), sessionBasic)
 		if err != nil {
 			accountError(w, 503, "账号已注册，请重新登录")
 			return
@@ -244,6 +249,19 @@ func (b *broker) accountCredentials(w http.ResponseWriter, r *http.Request) {
 		b.devicesChanged(result.Session.User)
 	}
 	writeJSON(w, 200, result.Session)
+}
+
+func createAccountError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errRegistrationClosed):
+		accountError(w, 403, err.Error())
+	case errors.Is(err, errAccountExists):
+		accountError(w, 409, err.Error())
+	case errors.Is(err, errAccountsFull):
+		accountError(w, 503, err.Error())
+	default:
+		accountError(w, 503, "无法创建账号，请稍后再试")
+	}
 }
 
 func loginError(w http.ResponseWriter, err error) {

@@ -22,6 +22,7 @@ import (
 	"github.com/pepedd864/open-remote/internal/rtc"
 	sigclient "github.com/pepedd864/open-remote/internal/signal/client"
 	sigproto "github.com/pepedd864/open-remote/internal/signal/proto"
+	"github.com/pepedd864/open-remote/internal/winsvc"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -53,7 +54,8 @@ type Registration struct {
 }
 
 type Event struct {
-	AWDLRisk *bool `json:"awdlRisk,omitempty"`
+	DesktopLease string `json:"desktopLease,omitempty"`
+	AWDLRisk     *bool  `json:"awdlRisk,omitempty"`
 	// Slot identifies the native auxiliary capture stream.
 	ScreenSlot uint8  `json:"slot,omitempty"`
 	WindowID   uint64 `json:"windowId,omitempty"`
@@ -85,6 +87,8 @@ type Event struct {
 	Epoch           uint32                   `json:"epoch,omitempty"`
 	InstallDriver   bool                     `json:"installDriver,omitempty"`
 	Packet          []byte                   `json:"packet,omitempty"`
+	PadType         string                   `json:"padType,omitempty"`
+	Gamepad         *hostio.GamepadState     `json:"gamepad,omitempty"`
 	Route           string                   `json:"route,omitempty"`
 	Input           *hostio.Input            `json:"input,omitempty"`
 	Error           string                   `json:"error,omitempty"`
@@ -92,6 +96,7 @@ type Event struct {
 	SystemScale     int                      `json:"systemScale,omitempty"`
 	Scale           int                      `json:"scale,omitempty"`
 	Codec           string                   `json:"codec,omitempty"`
+	Backend         string                   `json:"backend,omitempty"`
 	AppID           string                   `json:"appId,omitempty"`
 	KnownIcons      []string                 `json:"knownIcons,omitempty"`
 
@@ -105,6 +110,7 @@ type Event struct {
 }
 
 type hostSession struct {
+	desktop    winsvc.DesktopLink
 	diag       hostDiagnostics
 	heartbeat  <-chan time.Time
 	recovery   rtc.Recovery
@@ -120,24 +126,30 @@ type hostSession struct {
 	multiScreenOpen chan struct{}
 	windowRemote    windowHost
 
-	approved         sigproto.Message
-	profile          sigproto.Profile
-	relayProfile     sigproto.Profile
-	videoCodec       string
-	videoStarted     bool
-	preparedPicture  *hostio.Frame
-	codecPreference  string
-	codecOptions     []hostio.VideoCodecOption
-	videoTracks      map[string]*webrtc.TrackLocalStaticSample
-	codecChange      *videoCodecChange
-	color            *colorSender
-	colorWake        <-chan time.Time
-	colorClosed      chan struct{}
-	startupAt        time.Time
-	startup          hostio.StartupTiming
-	startupReported  uint8
-	startupRequested bool
-	nativeInput      *hostio.NativeInputDiagnostics
+	approved        sigproto.Message
+	profile         sigproto.Profile
+	relayProfile    sigproto.Profile
+	videoCodec      string
+	videoStarted    bool
+	preparedPicture *hostio.Frame
+	codecPreference string
+	// The viewer's encoder backend for codecPreference, and the one in use.
+	backendPreference, videoBackend string
+	// What the host can encode with and its owner's choice (hostio.Approval).
+	encoders               []string
+	hostCodec, hostBackend string
+	codecOptions           []hostio.VideoCodecOption
+	softDecodeH265         bool // The viewer decodes H.265 on the CPU: only by request.
+	videoTracks            map[string]*webrtc.TrackLocalStaticSample
+	codecChange            *videoCodecChange
+	color                  *colorSender
+	colorWake              <-chan time.Time
+	colorClosed            chan struct{}
+	startupAt              time.Time
+	startup                hostio.StartupTiming
+	startupReported        uint8
+	startupRequested       bool
+	nativeInput            *hostio.NativeInputDiagnostics
 
 	pc             *webrtc.PeerConnection
 	activePeer     atomic.Pointer[webrtc.PeerConnection]
@@ -145,6 +157,8 @@ type hostSession struct {
 	audio          *webrtc.TrackLocalStaticSample
 	micAllowed     bool
 	microphone     *hostMicrophone
+	gamepadAllowed bool
+	gamepad        *hostGamepad
 	files          *sessionFiles
 	inputState     inputGate
 	notice         *controlEvents
@@ -160,6 +174,8 @@ type hostSession struct {
 	states         chan peerState
 	connectTimeout *time.Timer
 	connected      bool
+
+	stopPathReports func()
 
 	// The initial setting is passed to a newly constructed encoder. On legacy
 	// workers, later values are only requested targets, not confirmations.
@@ -186,6 +202,7 @@ type hostSession struct {
 	qualityOpen         bool
 	qualityReady        bool
 	videoFormatReady    bool
+	nativeTouch         bool
 	videoState          hostio.QualityMessage
 	activeFPS           int
 	pendingVideo        *hostio.QualityMessage
@@ -237,6 +254,12 @@ type hostSession struct {
 }
 
 func (s *hostSession) close() {
+	if s.stopPathReports != nil {
+		s.stopPathReports()
+	}
+	if s.gamepad != nil {
+		s.gamepad.stop() // while its peer is still the active one
+	}
 	s.activePeer.Store(nil)
 	if s.files != nil {
 		s.files.mu.Lock()
@@ -565,6 +588,21 @@ func isHostCommand(data []byte, kind string) bool {
 	return json.Unmarshal(data, &command) == nil && command.Kind == kind
 }
 
+func desktopApproval(request sigproto.Message, local string, accepted sigproto.Message) winsvc.DesktopApproval {
+	grant := winsvc.DesktopApproval{Requested: request.Mode, Approved: local, Accepted: accepted.Mode}
+	switch {
+	case request.LAN && !request.Account && !request.Assist:
+		grant.Source = "lan"
+	case request.Assist && !request.LAN:
+		grant.Source = "assist"
+	case request.Account && !request.LAN:
+		grant.Source = "account"
+		// accepted.Account has already been restricted to a secure origin.
+		grant.Unlock = accepted.Account && local == sigproto.ModeControl
+	}
+	return grant
+}
+
 func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message, events *eventWriter, messages <-chan sigproto.Message, signalFailure <-chan error, writeSignal func(sigproto.Message) error, nextSignal func(string, time.Duration) (sigproto.Message, error)) (result error) {
 	ctx := parent
 	var err error
@@ -678,6 +716,7 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 		startup:        hostio.StartupTiming{ApprovalSent: approvalSent, Accepted: acceptedAt},
 		clipboardV2:    approval.ClipboardV2 && approved.Clipboard,
 		micAllowed:     approval.Microphone && approved.Mode == sigproto.ModeControl,
+		gamepadAllowed: approval.Gamepad && approved.Mode == sigproto.ModeControl,
 		profile:        profile,
 		relayProfile:   relayProfile,
 		rateBaseline:   initialBitrate,
@@ -687,11 +726,19 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 		qualityCeiling: min(profile.MaxBitrate, hostio.DefaultVideoBitrate),
 		activeFPS:      profile.FPS,
 		displayWait:    displayWait,
+		encoders:       approval.Encoders,
+	}
+	if slices.Contains(approval.Encoders, approval.VideoEncoder) {
+		s.hostCodec, s.hostBackend = hostio.SplitCodecChoice(approval.VideoEncoder)
 	}
 	defer s.close()
 	s.diag.begin()
 	defer func() { s.endDiagnostics(result) }()
 	defer cancel()
+	if config.Resident && !display {
+		s.desktop = winsvc.OpenDesktopLease(desktopApproval(request, approval.Mode, approved))
+		defer s.desktop.Close()
+	}
 	if _, err := rand.Read(s.automaticNonce[:]); err != nil {
 		return fmt.Errorf("无法创建码率请求标识: %w", err)
 	}
@@ -703,7 +750,6 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 	if err := s.setupPeer(receiver, writeSignal, nextSignal); err != nil {
 		return err
 	}
-	defer rtc.ReportPath(ctx, approved, s.activePeer.Load, writeSignal)()
 	return s.loop()
 }
 
@@ -785,12 +831,22 @@ func (s *hostSession) setupPeer(receiver *filetransfer.Receiver, writeSignal fun
 			return err
 		}
 	}
+	if s.gamepadAllowed {
+		s.gamepad, err = bindGamepad(pc, s.events, &s.activePeer)
+		if err != nil {
+			return err
+		}
+	}
 	s.quality, s.display, s.launch, s.clipboard = controls.quality, controls.display, controls.launch, controls.clipboard
 	if err := s.addColorChannel(); err != nil {
 		return err
 	}
 	s.states = make(chan peerState, 8)
-	watchPeer(s.ctx, pc, s.states)
+	// The broker's direct-path deadline runs from the answer. Screen setup
+	// can outlast it, so report a connected transport independently of video.
+	wake, stop := rtc.StartPathReports(s.ctx, s.approved, s.activePeer.Load, writeSignal)
+	s.stopPathReports = stop
+	watchPeer(s.ctx, pc, s.states, wake)
 	offer, err := pc.CreateOffer(nil)
 	if err != nil {
 		return err
@@ -903,6 +959,9 @@ func (s *hostSession) handlePeerState(state peerState) (bool, error) {
 			s.updatePath()
 			s.sampleDiagnostics(false)
 			s.events.recoveryFence(&s.inputState, false)
+			if s.gamepad != nil {
+				s.gamepad.fence(false)
+			}
 			s.events.send(Event{Kind: "recovered", Route: route(s.pc)})
 			if !s.windowRemote.mainPaused {
 				s.events.send(Event{Kind: "keyframe"})
@@ -976,6 +1035,9 @@ func (s *hostSession) fenceHandoff() {
 		pacer.pausePadding(true)
 	}
 	s.events.recoveryFence(&s.inputState, true)
+	if s.gamepad != nil {
+		s.gamepad.fence(true)
+	}
 	s.events.send(Event{Kind: "recovering"})
 	if s.microphone != nil {
 		s.microphone.stop()
@@ -986,6 +1048,7 @@ func (s *hostSession) loop() error {
 	for {
 		select {
 		case <-s.heartbeat:
+			s.desktop.Renew()
 			s.events.send(Event{Kind: "heartbeat"})
 		case state := <-s.states:
 			if done, err := s.handlePeerState(state); done {
@@ -1152,6 +1215,11 @@ func (s *hostSession) dispatchWorkerCommand(data []byte) error {
 	case "microphone-ready", "microphone-setup", "microphone-error":
 		if s.microphone != nil {
 			s.microphone.result(data)
+		}
+		return nil
+	case "gamepad-ready", "gamepad-setup", "gamepad-error", "gamepad-rumble":
+		if s.gamepad != nil {
+			s.gamepad.result(data)
 		}
 		return nil
 	case "color-lost", "codec-prepared", "codec-prepare-failed":

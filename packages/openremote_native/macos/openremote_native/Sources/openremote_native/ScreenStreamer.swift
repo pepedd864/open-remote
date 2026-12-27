@@ -9,6 +9,17 @@ import CoreMedia
 import Foundation
 import ScreenCaptureKit
 
+@available(macOS 12.3, *)
+extension SCStreamConfiguration {
+  /// Viewers show SDR as sRGB with the BT.709 matrix. Left unset, the picture
+  /// comes in the display's own color space, so a wide-gamut screen or a
+  /// virtual display with an odd profile arrives with faded, shifted colors.
+  func useStandardColor() {
+    colorSpaceName = CGColorSpace.sRGB
+    colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+  }
+}
+
 /// Screen (and optionally system sound) capture → H.264 / Opus.
 @available(macOS 12.3, *)
 final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
@@ -16,6 +27,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
   private var stream: SCStream?
   private var encoder: VideoEncoder?
   private var hdrConverter: HDR10Converter?
+  // One-shot, on videoQueue. A cached idle frame cannot confirm a new desktop.
+  private var freshPicture: (after: UInt64, ready: () -> Void)?
   // videoQueue only: the newest picture, how many idle frames re-encoded it
   // since, and when it arrived.
   private var lastImage: CVPixelBuffer?
@@ -90,10 +103,14 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
   }
 
+  /// The host owner or viewer picked the CPU encoder.
+  private var softwareEncoder = false
+
   /// Captures the main display scaled to fit [limitWidth]×[limitHeight].
   @MainActor
   func start(
-    codec: String, audio withAudio: Bool, limitWidth: Int, limitHeight: Int, fps: Int, bitrate: Int,
+    codec: String, software: Bool = false, audio withAudio: Bool,
+    limitWidth: Int, limitHeight: Int, fps: Int, bitrate: Int,
     display requestedDisplay: CGDirectDisplayID? = nil, holdVideo: Bool = false,
     initialContent: SCShareableContent? = nil,
     video: @escaping (Data) -> Bool, sound: @escaping (Data) -> Void,
@@ -168,8 +185,16 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
       #endif
     } else {
       config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+      config.useStandardColor()
     }
-    encoder = try VideoEncoder(codec: codec, width: width, height: height, fps: fps, bitrate: bitrate, output: video)
+    softwareEncoder = software
+    do {
+      encoder = try VideoEncoder(codec: codec, width: width, height: height, fps: fps, bitrate: bitrate,
+                                 software: software, output: video)
+    } catch where software {
+      softwareEncoder = false
+      encoder = try VideoEncoder(codec: codec, width: width, height: height, fps: fps, bitrate: bitrate, output: video)
+    }
     encoderName = encoder?.name ?? encoderName
     frameInterval = .microseconds(1_000_000 / max(fps, 1))
     size = (width, height)
@@ -291,6 +316,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     next.queueDepth = current.queueDepth
     next.pixelFormat = current.pixelFormat
     next.colorSpaceName = current.colorSpaceName
+    next.colorMatrix = current.colorMatrix
     next.sourceRect = current.sourceRect
     next.destinationRect = current.destinationRect
     next.scalesToFit = current.scalesToFit
@@ -387,7 +413,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     let converter: HDR10Converter?
     do {
       replacement = try VideoEncoder(codec: codec, width: dimensions.0, height: dimensions.1,
-                                     fps: fps, bitrate: bitrate, output: output)
+                                     fps: fps, bitrate: bitrate, software: softwareEncoder, output: output)
       converter = codec == "h265-hdr" ? HDR10Converter(width: dimensions.0, height: dimensions.1) : nil
       if codec == "h265-hdr", converter == nil { throw RemoteMediaError.colorUnavailable }
     } catch {
@@ -456,6 +482,11 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
       if paused { self.frameSampler.reset() }
       if !paused, let image = self.lastImage { self.encode(image) }
     }
+  }
+
+  func confirmFreshPicture(_ ready: @escaping () -> Void) {
+    let after = mach_absolute_time()
+    videoWork.async { [weak self] in self?.freshPicture = (after, ready) }
   }
 
   func requestKeyframe() {
@@ -542,6 +573,12 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         completeFrames += 1
         let shown = attachments.first?[.displayTime] as? UInt64 ?? 0
         captureTiming.add(display: shown, received: received, numer: machTimebase.numer, denom: machTimebase.denom)
+        if let probe = freshPicture, !videoPaused, !holdVideo {
+          if (shown == 0 ? received : shown) >= probe.after {
+            freshPicture = nil
+            encoder?.confirmNextKeyframe(probe.ready)
+          }
+        }
         let source = videoPaused ? nil : frameSampler.sample(
           display: shown, received: received, afterWall: afterWall,
           numer: machTimebase.numer, denom: machTimebase.denom, wallUs: Int64(wallUs))

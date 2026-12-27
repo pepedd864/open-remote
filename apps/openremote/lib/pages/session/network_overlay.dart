@@ -9,6 +9,7 @@ import 'package:openremote_ui/openremote_ui.dart';
 
 import '../../strings.dart';
 import 'remote_models.dart';
+import 'stats_contrast.dart';
 
 const _highRttMs = 150;
 const _highFrameLatencyMs = 100;
@@ -57,10 +58,12 @@ class SessionNetworkOverlay extends StatelessWidget {
     super.key,
     required this.stats,
     this.showAutoQuality = false,
+    this.picture,
   });
 
   final RemoteStats stats;
   final bool showAutoQuality;
+  final GlobalKey? picture;
 
   @override
   Widget build(BuildContext context) {
@@ -81,8 +84,8 @@ class SessionNetworkOverlay extends StatelessWidget {
     };
     final codec = _compactCodecs(s, stats);
     final quality = showAutoQuality && bitrate == null ? ' ${s.auto}' : '';
-    return IgnorePointer(
-      child: ORStatsOverlay(
+    Widget metrics(bool lightBackground) => ORStatsOverlay(
+        lightBackground: lightBackground,
         since: stats.since,
         lines: [
           (
@@ -115,7 +118,11 @@ class SessionNetworkOverlay extends StatelessWidget {
           ),
           if (codec != null) (text: codec, warning: false),
         ],
-      ),
+      );
+    return IgnorePointer(
+      child: picture == null
+          ? metrics(!context.or.colors.isDark)
+          : StatsContrast(picture: picture!, builder: metrics),
     );
   }
 }

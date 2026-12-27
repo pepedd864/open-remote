@@ -84,6 +84,9 @@ type Command struct {
 	// session-set: the host's privacy, lock and sound settings.
 	Session *hostio.SessionSettings `json:"session,omitempty"`
 
+	PadType string               `json:"padType,omitempty"`
+	Gamepad *hostio.GamepadState `json:"gamepad,omitempty"`
+
 	Unlock *hostio.UnlockRequest `json:"unlock,omitempty"`
 
 	ObserveStreamHealth bool `json:"observeStreamHealth,omitempty"`
@@ -150,6 +153,8 @@ type Event struct {
 	RichClip         *hostio.RichClipboard    `json:"richClip,omitempty"`
 	Audio            bool                     `json:"audio,omitempty"`
 	Epoch            uint32                   `json:"epoch,omitempty"`
+	Low              uint8                    `json:"low,omitempty"`
+	High             uint8                    `json:"high,omitempty"`
 	Files            bool                     `json:"files,omitempty"`
 	Clipboard        bool                     `json:"clipboard,omitempty"`
 	Progress         *float64                 `json:"progress,omitempty"`
@@ -161,6 +166,7 @@ type Event struct {
 	MaxBitrate       int                      `json:"maxBitrate,omitempty"`
 	ExtendedSizes    bool                     `json:"extendedSizes,omitempty"`
 	VideoFormat      bool                     `json:"videoFormat,omitempty"`
+	NativeTouch      bool                     `json:"nativeTouch,omitempty"`
 	LimitWidth       int                      `json:"limitWidth,omitempty"`
 	LimitHeight      int                      `json:"limitHeight,omitempty"`
 	Width            int                      `json:"width,omitempty"`
@@ -229,6 +235,10 @@ func (o *output) event(event Event) {
 // DecodableCodecs are the video codecs the native viewer can decode, told
 // to the host in the answer (see hostio.AdvertiseCodecs).
 var DecodableCodecs = []string{hostio.CodecH264}
+
+// SoftwareCodecs are the DecodableCodecs without GPU decoding on this machine
+// (see hostio.AdvertiseSoftCodecs).
+var SoftwareCodecs []string
 
 // Run speaks line-delimited JSON on stdin and framed binary media/events on stdout.
 func Run(ctx context.Context, origin string, includeLoopback bool, input io.Reader, out io.Writer) error {
@@ -315,6 +325,7 @@ type viewerSession struct {
 	launchReadySent  bool
 	unlockReadySent  bool
 	micAvailableSent bool
+	gamepad          *gamepadSender
 	stats            *time.Ticker
 	deadline         *time.Timer
 	isConnected      bool
@@ -335,6 +346,9 @@ type viewerSession struct {
 }
 
 func (s *viewerSession) close() {
+	if s.gamepad != nil {
+		s.gamepad.close()
+	}
 	if s.deadline != nil {
 		s.deadline.Stop()
 	}
@@ -576,6 +590,7 @@ func runWithCodecs(ctx context.Context, origin string, includeLoopback bool, cod
 		return err
 	}
 	answerSDP := hostio.AdvertiseCodecs(s.pc.LocalDescription().SDP, codecs)
+	answerSDP = hostio.AdvertiseSoftCodecs(answerSDP, SoftwareCodecs)
 	answerSDP = hostio.AdvertiseFEC(answerSDP, hostio.FECXOR1)
 	if s.multiScreen.enabled {
 		answerSDP = hostio.AdvertiseMultiScreen(answerSDP)
@@ -775,6 +790,7 @@ func (s *viewerSession) handlePeerState(st viewerPeerState) (bool, error) {
 		}
 		s.deadline.Stop()
 		s.isConnected = true
+		s.setGamepadOnline(true)
 		s.measured = time.Now()
 		s.previousFrames, s.previousBytes = s.meters.frames.Load(), s.meters.bytes.Load()
 		s.out.event(Event{Kind: "state", State: "connected"})
@@ -782,6 +798,7 @@ func (s *viewerSession) handlePeerState(st viewerPeerState) (bool, error) {
 		s.maybeEmitLaunchReady()
 		s.maybeEmitUnlockReady()
 		s.maybeEmitMicrophoneAvailable()
+		s.maybeEmitGamepadAvailable()
 	case webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateFailed:
 		if s.remoteEnded.Load() {
 			return true, nil
@@ -841,6 +858,7 @@ func (s *viewerSession) handleChannelOpen(opened peerChannel) {
 	s.maybeEmitLaunchReady()
 	s.maybeEmitUnlockReady()
 	s.maybeEmitMicrophoneAvailable()
+	s.maybeEmitGamepadAvailable()
 }
 
 func (s *viewerSession) maybeEmitUnlockReady() {
@@ -967,6 +985,7 @@ func (s *viewerSession) recoverPath() error {
 		return nil
 	}
 	s.isConnected = false
+	s.setGamepadOnline(false)
 	s.out.event(Event{Kind: "state", State: "recovering"})
 	if !s.recovery.Enabled {
 		if s.recovery.Begin() && s.canRejoin {
@@ -1113,6 +1132,7 @@ func (s *viewerSession) loop() error {
 			if ok && msg.Kind == "restart-offer" && s.recovery.Enabled {
 				if s.isConnected {
 					s.isConnected = false
+					s.setGamepadOnline(false)
 					s.out.event(Event{Kind: "state", State: "recovering"})
 				}
 				s.initial = initialCandidates{}

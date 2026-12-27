@@ -67,6 +67,9 @@ final class RemoteChannel {
       files.removeValue(forKey: id)?.stop()
       result(nil)
 
+    case "videoCapabilities":
+      result(["encoders": [String](), "decoders": RemoteCodecs.decoders])
+
     case "viewerStart":
       let target = args["target"] as? String ?? ""
       let assistTarget = args["assistTarget"] as? String ?? ""
@@ -127,6 +130,9 @@ final class RemoteChannel {
       let rect = args["rect"] as? [String: Double]
       let position = rect.map { CGRect(x: $0["x"] ?? 0, y: $0["y"] ?? 0, width: $0["width"] ?? 0, height: $0["height"] ?? 0) }
       DispatchQueue.main.async { viewer.enterPictureInPicture(position: position) { result($0) } }
+    case "viewerRegionLuma":
+      ViewerRegionLuma.read(viewers[id]?.hdrVideo.frame?.decodedHDR, hdr: true,
+                            crop: args["crop"], result: result)
     case "viewerScreenshot":
       guard let viewer = viewers[id] else { return result(error("no_session")) }
       let slot = (args["slot"] as? NSNumber)?.intValue ?? 0
@@ -147,7 +153,7 @@ final class RemoteChannel {
       viewers[id]?.setMuted(args["muted"] as? Bool == true)
       result(nil)
     case "viewerStop":
-      viewers[id]?.stop()
+      if args["keepPicture"] as? Bool == true { viewers[id]?.disconnect() } else { viewers[id]?.stop() }
       result(nil)
 
     default:

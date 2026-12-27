@@ -23,10 +23,18 @@ import (
 // MailSender delivers account verification emails.
 type MailSender interface {
 	SendVerificationCode(ctx context.Context, to, code string, ttl time.Duration) error
+	// SendAccountExists answers a sign-up for an address that has an account.
+	// Only the mailbox owner may learn that, never whoever asked.
+	SendAccountExists(ctx context.Context, to string) error
 }
 
 type passwordResetMailer interface {
 	SendPasswordResetCode(ctx context.Context, to, code string, ttl time.Duration) error
+}
+
+type invitationMailer interface {
+	passwordResetMailer
+	SendInvitation(ctx context.Context, to, code string, ttl time.Duration) error
 }
 
 // MailSenderFunc adapts a plain function to MailSender.
@@ -36,7 +44,15 @@ func (f MailSenderFunc) SendVerificationCode(ctx context.Context, to, code strin
 	return f(ctx, to, code, ttl)
 }
 
+func (f MailSenderFunc) SendAccountExists(ctx context.Context, to string) error {
+	return f(ctx, to, "", 0)
+}
+
 func (f MailSenderFunc) SendPasswordResetCode(ctx context.Context, to, code string, ttl time.Duration) error {
+	return f(ctx, to, code, ttl)
+}
+
+func (f MailSenderFunc) SendInvitation(ctx context.Context, to, code string, ttl time.Duration) error {
 	return f(ctx, to, code, ttl)
 }
 
@@ -114,20 +130,33 @@ func (m *SMTPMailer) SendVerificationCode(ctx context.Context, to, code string, 
 	return m.sendAccountCode(ctx, to, code, ttl, "Open Remote 注册验证码", "注册 Open Remote 账号")
 }
 
+func (m *SMTPMailer) SendInvitation(ctx context.Context, to, code string, ttl time.Duration) error {
+	body := fmt.Sprintf("管理员邀请你加入 Open Remote。\r\n\r\n请连接管理员提供的服务器，在登录页选择「注册」，输入本邮箱和验证码 %s，然后设置自己的密码。无需再点「获取验证码」。\r\n\r\n验证码 %d 分钟内有效，过期请联系管理员重发。请勿向任何人提供验证码。如不认识邀请人，请忽略此邮件。\r\n", code, int(ttl/time.Minute))
+	return m.sendMail(ctx, to, "Open Remote 账号邀请", body)
+}
+
+func (m *SMTPMailer) SendAccountExists(ctx context.Context, to string) error {
+	return m.sendMail(ctx, to, "Open Remote 注册提醒", "你好：\r\n\r\n此邮箱已有 Open Remote 账号。若还未完成邀请验证，请使用邀请邮件中的验证码或联系管理员重发。若已设置密码，请直接登录，忘记密码可在登录页重置。\r\n\r\n如非本人操作，请忽略此邮件，你的账号不受影响。\r\n")
+}
+
 func (m *SMTPMailer) SendPasswordResetCode(ctx context.Context, to, code string, ttl time.Duration) error {
 	return m.sendAccountCode(ctx, to, code, ttl, "Open Remote 密码重置验证码", "重置 Open Remote 账号的密码")
 }
 
 func (m *SMTPMailer) sendAccountCode(ctx context.Context, to, code string, ttl time.Duration, subject, action string) error {
-	recipient := canonicalUser(to)
-	if !validEmail(recipient) || strings.ContainsAny(recipient, "\r\n") {
-		return errors.New("invalid recipient email")
-	}
 	minutes := max(1, int(ttl.Round(time.Minute)/time.Minute))
 	body := fmt.Sprintf(
 		"你好：\r\n\r\n你正在%s，本次邮箱验证码为：%s\r\n\r\n验证码 %d 分钟内有效，请勿泄露给他人。如非本人操作，请忽略此邮件。\r\n",
 		action, code, minutes,
 	)
+	return m.sendMail(ctx, to, subject, body)
+}
+
+func (m *SMTPMailer) sendMail(ctx context.Context, to, subject, body string) error {
+	recipient := canonicalUser(to)
+	if !validEmail(recipient) || strings.ContainsAny(recipient, "\r\n") {
+		return errors.New("invalid recipient email")
+	}
 	message := buildPlainTextMail(m.fromHeader, recipient, subject, body, time.Now())
 
 	sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -291,6 +320,11 @@ type logMailer struct {
 
 func (m logMailer) SendVerificationCode(_ context.Context, to, code string, ttl time.Duration) error {
 	m.logf("[dev-mail] registration code for %s: %s (valid %s)", to, code, ttl)
+	return nil
+}
+
+func (m logMailer) SendAccountExists(_ context.Context, to string) error {
+	m.logf("[dev-mail] %s already has an account", to)
 	return nil
 }
 

@@ -140,7 +140,7 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
             LPWSTR* service_args = ::CommandLineToArgvW(config->lpBinaryPathName, &count);
             const auto helper = HelperPath();
             const bool display_name_matches = config->lpDisplayName &&
-                ::CompareStringOrdinal(config->lpDisplayName, -1, L"OpenRemoteService v2", -1, FALSE) == CSTR_EQUAL;
+                ::CompareStringOrdinal(config->lpDisplayName, -1, L"OpenRemoteService v3", -1, FALSE) == CSTR_EQUAL;
             // A protected copy carries the original helper path as its last
             // argument. It is only an identity, never a command to execute.
             const bool valid = service_args && (count == 3 || count == 4) &&
@@ -171,6 +171,23 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
                                                 {V("needsUpdate"), EncodableValue(needs_update)},
                                                 {V("pathChanged"), EncodableValue(path_changed)},
                                                 {V("virtualDisplay"), EncodableValue(virtual_display::Installed())}}));
+    return;
+  }
+  if (method == "checkVirtualDisplay") {
+    auto shared = std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+    channel_internal::Process child;
+    if (!channel_internal::Spawn(L"service vdd-check", &child)) {
+      shared->Success(EncodableValue(19));
+      return;
+    }
+    ::CloseHandle(child.input);
+    ::CloseHandle(child.output);
+    std::thread([process = child.process, shared] {
+      DWORD code = 19;
+      if (::WaitForSingleObject(process, 15000) == WAIT_OBJECT_0) ::GetExitCodeProcess(process, &code);
+      ::CloseHandle(process);
+      OnMain([shared, code] { shared->Success(EncodableValue(static_cast<int64_t>(code))); });
+    }).detach();
     return;
   }
   if (method == "installHostService") {
@@ -220,9 +237,39 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
     }).detach();
     return;
   }
+  if (method == "videoCapabilities") {
+    auto shared = std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+    // Opening the encoders and decoders takes a moment; keep the window alive.
+    std::thread([shared, adapter = Microsoft::WRL::ComPtr<IDXGIAdapter>(Adapter())] {
+      const auto encoders = HostEncoders();
+      const auto surfaces = VideoSurfaces::Create(adapter.Get());
+      const auto decoders = VideoDecoder::ListDecoders(surfaces.get());
+      OnMain([shared, encoders, decoders] {
+        shared->Success(EncodableValue(EncodableMap{
+            {V("encoders"), EncodableValue(flutter::EncodableList(encoders.begin(), encoders.end()))},
+            {V("decoders"), EncodableValue(flutter::EncodableList(decoders.begin(), decoders.end()))}}));
+      });
+    }).detach();
+    return;
+  }
   if (method == "hostMicrophoneSetupIssue") {
-    if (HasVirtualMicrophone()) result->Success();
-    else result->Success(V("windows-virtual-device-missing"));
+    auto shared = std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+    std::thread([shared] {
+      const auto issue = VirtualMicrophoneIssue();
+      OnMain([shared, issue] {
+        if (issue) shared->Success(V(issue));
+        else shared->Success();
+      });
+    }).detach();
+    return;
+  }
+  if (method == "hostMicrophoneProgress") {
+    result->Success(EncodableValue(channel_internal::MicrophoneInstallProgress()));
+    return;
+  }
+  if (method == "openSoundSettings") {
+    const auto launched = ::ShellExecuteW(nullptr, L"open", L"ms-settings:sound", nullptr, nullptr, SW_SHOW);
+    result->Success(EncodableValue(reinterpret_cast<INT_PTR>(launched) > 32));
     return;
   }
   if (method == "installHostMicrophone") {
@@ -230,7 +277,7 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
     channel_internal::InstallVirtualMicrophone([shared](const char* error) {
       if (error) shared->Error(error);
       else shared->Success();
-    });
+    }, channel_internal::Wide(json::Str(args, "zip")), {}, json::Bool(args, "repair"));
     return;
   }
   if (method == "available") {
@@ -255,6 +302,7 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
     std::string profile = json::Str(args, "profile", "high");
     if (profile == "high") profile = "uhd";
     const std::string sid = NewId();
+    VideoDecoder::SetSoftware(json::Bool(args, "softwareDecode"));
     auto* view = registrar_->GetView();
     auto session = std::make_shared<ViewerSession>(textures_, Adapter(), view ? view->GetNativeWindow() : nullptr,
                                                    sink("viewerEvent", sid, true));

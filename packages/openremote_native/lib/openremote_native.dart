@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 export 'src/keyboard_hook.dart';
+export 'src/pointer_lock.dart';
 export 'src/remote.dart';
 
 /// What the host drew behind the Flutter view.
@@ -437,6 +438,9 @@ abstract final class OpenRemoteNative {
     if (!_desktop) return null;
     return _call<String>('pickDirectory', {'title': ?title, 'initial': ?initial});
   }
+
+  static Future<String?> pickCablePackage() =>
+      _call<String>('pickCablePackage', {'title': 'VBCABLE_Driver_Pack46.zip'});
 
   /// Enables or disables external OS file drag-and-drop for this window.
   static Future<bool> enableExternalFileDrop(bool enabled) async {

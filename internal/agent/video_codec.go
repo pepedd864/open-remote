@@ -105,6 +105,7 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 		return "", err
 	}
 	s.codecPreference = hostio.CodecAuto
+	s.softDecodeH265 = slices.Contains(hostio.AdvertisedSoftCodecs(answer.SDP), hostio.CodecH265)
 	if s.videoTracks != nil {
 		for _, codec := range candidates {
 			if hostio.IsHEVCColor(codec) {
@@ -113,6 +114,7 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 			if s.codecTrackAccepted(answer, codec) {
 				s.codecOptions = append(s.codecOptions, hostio.VideoCodecOption{
 					Codec: codec, Hardware: codec != hostio.CodecH264 || s.config.HardwareH264,
+					Encoders: hostio.EncodersFor(s.encoders, codec),
 				})
 			} else if codec != hostio.CodecAV1 {
 				// Older peers may only accept the original video line. Keep
@@ -138,8 +140,18 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 		}
 	}
 	// AV1 is available through manual selection. Automatic mode prefers
-	// hardware H.265 and uses H.264 for the compatibility fallback.
+	// hardware H.265 and uses H.264 for the compatibility fallback. When the
+	// viewer decodes H.265 only on the CPU, that order is reversed.
 	candidates = slices.DeleteFunc(candidates, func(codec string) bool { return codec == hostio.CodecAV1 || hostio.IsHEVCColor(codec) })
+	if s.softDecodeH265 && slices.Contains(candidates, hostio.CodecH265) {
+		candidates = slices.DeleteFunc(candidates, func(codec string) bool { return codec == hostio.CodecH265 })
+		candidates = append(candidates, hostio.CodecH265)
+	}
+	// The host owner's codec comes first; the others stay as fallbacks.
+	if s.hostCodec != "" && (slices.Contains(candidates, s.hostCodec) || s.codecAvailable(s.hostCodec)) {
+		candidates = slices.DeleteFunc(candidates, func(codec string) bool { return codec == s.hostCodec })
+		candidates = slices.Insert(candidates, 0, s.hostCodec)
+	}
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("双方没有兼容的视频编码")
 	}
@@ -158,6 +170,8 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 	var lastError string
 	for i, codec := range candidates {
 		event := s.videoEvent("prepare-video", codec)
+		event.DesktopLease = s.desktop.ID
+		event.Backend = s.backendFor(codec, "")
 		event.ID = strconv.Itoa(i + 1)
 		s.preparedPicture = nil
 		s.events.send(event)
@@ -165,6 +179,7 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 			return "", err
 		}
 		if lastError == "" {
+			s.videoBackend = event.Backend
 			return codec, nil
 		}
 	}
@@ -191,9 +206,18 @@ func (s *hostSession) videoEvent(kind, codec string) Event {
 }
 
 func (s *hostSession) waitVideoPrepared(id, codec string) (failure string, err error) {
-	timer := time.NewTimer(7 * time.Second)
+	const encoderWait = 7 * time.Second
+	timer := time.NewTimer(encoderWait)
 	defer timer.Stop()
+	// Dedicated tracks may open unlock-v1 before the first picture. Service
+	// only the already authorized channel here, under the same ticket state
+	// as loop(). An unavailable lock-screen image must not block the unlock.
+	var unlocks <-chan peerUnlock
+	if s.notice != nil && s.controls != nil && s.controls.unlock != nil {
+		unlocks = s.notice.unlockRequests
+	}
 	ready, havePicture := false, codec == hostio.CodecH264
+	var displayStarted, waitingForDisplay bool
 	for !ready || !havePicture {
 		// Leave signaling queued for the main loop until the answer is
 		// applied, so early viewer candidates are not consumed and lost.
@@ -202,6 +226,8 @@ func (s *hostSession) waitVideoPrepared(id, codec string) (failure string, err e
 			signals = s.messages
 		}
 		select {
+		case incoming := <-unlocks:
+			s.handleUnlockRequest(incoming)
 		case frame := <-s.frames:
 			switch frame.Kind {
 			case hostio.Command:
@@ -212,10 +238,30 @@ func (s *hostSession) waitVideoPrepared(id, codec string) (failure string, err e
 				if s.config.Resident && reply.Kind == "end-session" {
 					return "", parseHostEnd(frame.Data)
 				}
+				if unlocks != nil && reply.Kind == "unlock-result" {
+					s.handleUnlockReply(frame.Data)
+					continue
+				}
 				if reply.ID != id || reply.Codec != codec {
 					continue
 				}
 				switch reply.Kind {
+				case "virtual-display-start":
+					// Windows provisions the desktop once, before opening the
+					// first encoder. Switching codecs cannot repair a stuck VDD.
+					if id == "1" && !displayStarted && !ready {
+						displayStarted, waitingForDisplay = true, true
+						timer.Reset(s.displayWait)
+					}
+				case "virtual-display-ready":
+					if waitingForDisplay {
+						waitingForDisplay = false
+						timer.Reset(encoderWait)
+					}
+				case "virtual-display-failed":
+					if waitingForDisplay {
+						return "", fmt.Errorf("无法创建虚拟屏，请检查被控端的虚拟显示器驱动")
+					}
 				case "video-prepared":
 					ready = true
 				case "video-prepare-failed":
@@ -253,6 +299,9 @@ func (s *hostSession) waitVideoPrepared(id, codec string) (failure string, err e
 				return "", fmt.Errorf("连接请求已离开")
 			}
 		case <-timer.C:
+			if waitingForDisplay {
+				return "", fmt.Errorf("被控端创建虚拟屏超时")
+			}
 			return codec + " 启动超时", nil
 		case err := <-s.localFail:
 			return "", err

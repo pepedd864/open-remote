@@ -70,12 +70,13 @@ final class RemoteHostSession {
   let extensionDisplay = VirtualDisplay()
   var creatingExtension = false
   var captureStarted = false
-  var captureWaitingForUnlock = false
-  var captureDeferredUntilUnlock = false
+  var captureOnConnect = false
+  var lockCapture: LockCaptureWatch?
+  var lockTimer: Timer?
   var unlockAvailable = false
   var prepareEvent: [String: Any]?
   var stoppingForCodec = false
-  var codecChange: (id: String, codec: String)?
+  var codecChange: (id: String, codec: String, backend: String)?
   var displayOperation = false
   var formatOperation = false
   var displayChangeTask: Task<Void, Never>?
@@ -107,6 +108,8 @@ final class RemoteHostSession {
 
   /// Codec of the current capture attempt ("h265" or "h264").
   var codec = "h264"
+  /// Encoder picked by hand for it; empty is automatic.
+  var encoderBackend = ""
   var originalPrimary: CGDirectDisplayID?
   var modeDisplay: CGDirectDisplayID = 0
 
@@ -321,7 +324,7 @@ final class RemoteHostSession {
       changeFormat(event)
     case "video-codec-prepare":
       if let id = event["id"] as? String, let codec = event["codec"] as? String {
-        prepareCodec(id: id, codec: codec, bitrate: (event["bitrate"] as? NSNumber)?.intValue)
+        prepareCodec(id: id, codec: codec, backend: event["backend"] as? String ?? "", bitrate: (event["bitrate"] as? NSNumber)?.intValue)
       }
     case "video-codec-active":
       codecChange = nil
@@ -435,8 +438,16 @@ final class RemoteHostSession {
         injector?.releaseAll()
         ScreenLock.lockNow()
       } else {
-        if observeInput, let kind = input["kind"] as? String,
-          ["move", "move-relative", "click", "wheel", "key", "text"].contains(kind) {
+        let inKind = input["kind"] as? String ?? ""
+        let atPointer = input["atPointer"] as? Bool == true
+        if secondDisplay != nil && (inKind == "move-relative" || atPointer) {
+          break
+        }
+        if inKind == "move-relative" && captureMode != "control" {
+          break
+        }
+        if observeInput,
+          ["move", "move-relative", "click", "wheel", "key", "text"].contains(inKind) {
           receivedInput += 1
           if injector != nil { dispatchedInput += 1 }
         }
@@ -446,12 +457,13 @@ final class RemoteHostSession {
           guard info.exists else { break }
           let pid = info.pid > 0 ? info.pid : windowCapture.pid(for: wid)
           let targetRect = windowCapture.activeCanvasRect(for: wid) ?? info.frame
-          let inKind = input["kind"] as? String ?? ""
           if inKind == "click", input["down"] as? Bool == true {
-            let nx = min(max((input["x"] as? NSNumber)?.doubleValue ?? 0, 0), 1)
-            let ny = min(max((input["y"] as? NSNumber)?.doubleValue ?? 0, 0), 1)
-            let screenPt = CGPoint(x: targetRect.minX + nx * max(targetRect.width - 1, 0),
-                                   y: targetRect.minY + ny * max(targetRect.height - 1, 0))
+            let screenPt: CGPoint? = atPointer ? nil : {
+              let nx = min(max((input["x"] as? NSNumber)?.doubleValue ?? 0, 0), 1)
+              let ny = min(max((input["y"] as? NSNumber)?.doubleValue ?? 0, 0), 1)
+              return CGPoint(x: targetRect.minX + nx * max(targetRect.width - 1, 0),
+                             y: targetRect.minY + ny * max(targetRect.height - 1, 0))
+            }()
             _ = RemoteWindowCatalog.raiseWindow(windowID: wid, pid: pid, atScreenPoint: screenPt)
             Task { @MainActor [weak self] in self?.windowCapture.notifyWindowInteraction(windowID: wid) }
           } else if inKind == "key" || inKind == "text" {
@@ -499,7 +511,7 @@ final class RemoteHostSession {
 
   /// The user's answer to the pending request: "control", "view" or "deny".
   /// Control without the Accessibility permission becomes view only.
-  func answer(_ mode: String) -> String {
+  func answer(_ mode: String, videoEncoder: String = "") -> String {
     guard !closed, awaitingAnswer else { return "deny" }
     awaitingAnswer = false
     var granted = secondDisplay != nil ? (mode == "second-display" ? mode : "deny") : mode
@@ -519,6 +531,7 @@ final class RemoteHostSession {
     writer.sendJSON([
       "mode": granted, "audio": granted != "deny" && secondDisplay == nil, "clipboard": clipboardAllowed, "clipboardV2": clipboardAllowed,
       "microphone": microphoneAllowed, "fileDirectory": "",
+      "encoders": RemoteCodecs.encoders, "videoEncoder": videoEncoder,
     ])
     if accepted && secondDisplay == nil {
       // Overlap ScreenCaptureKit enumeration with offer/answer. Only reuse a
@@ -584,6 +597,7 @@ final class RemoteHostSession {
       controls = nil
       if let displayObserver { NotificationCenter.default.removeObserver(displayObserver) }
       displayObserver = nil
+      stopLockWatch()
       contentQuery?.cancel()
       contentQuery = nil
       initialContent = nil

@@ -91,6 +91,7 @@ final class RemoteChannel {
       guard let server = args["server"] as? String, let token = args["token"] as? String,
         let source = args["source"] as? String, (!target.isEmpty || !assistTarget.isEmpty)
       else { return result(error("invalid_request")) }
+      VideoDecoder.software = args["softwareDecode"] as? Bool == true
       let sessionID = UUID().uuidString
       let unifiedDetachedWindows = true
         && (args["unifiedDetachedWindows"] as? Bool ?? true)
@@ -217,6 +218,10 @@ final class RemoteChannel {
     case "viewerMute":
       viewers[id]?.setMuted(args["muted"] as? Bool == true)
       result(nil)
+    case "viewerRegionLuma":
+      let video = viewers[id]?.texture.nativeVideo ?? NativeVideoRegistry.shared.video(for: id)
+      let frame = video?.statsFrame
+      ViewerRegionLuma.read(frame?.image, hdr: frame?.hdr == true, crop: args["crop"], result: result)
     case "viewerScreenshot":
       guard let session = viewers[id] else { return result(error("no_session", "Session not found")) }
       let slot = (args["slot"] as? NSNumber)?.intValue ?? 0
@@ -267,6 +272,12 @@ final class RemoteChannel {
       viewers[id]?.stop()
       result(nil)
 
+    case "videoCapabilities":
+      // Opening the encoders takes a moment.
+      DispatchQueue.global(qos: .userInitiated).async {
+        let list = ["encoders": RemoteCodecs.encoders, "decoders": RemoteCodecs.decoders]
+        DispatchQueue.main.async { result(list) }
+      }
     case "hostStart":
       guard !Self.isQuitting else { return result(error("app_quitting")) }
       guard #available(macOS 12.3, *) else { return result(error("unsupported")) }
@@ -326,7 +337,7 @@ final class RemoteChannel {
       guard session.secondDisplay != nil || args["requestId"] as? String == session.requestID else { return result("deny") }
       session.privacyDefault = args["privacy"] as? Bool ?? session.privacyDefault
       session.lockDefault = args["lockOnEnd"] as? Bool ?? session.lockDefault
-      result(session.answer(args["mode"] as? String ?? "deny"))
+      result(session.answer(args["mode"] as? String ?? "deny", videoEncoder: args["videoEncoder"] as? String ?? ""))
     case "hostSecondDisplayViewOnly":
       guard #available(macOS 12.3, *), let session = hosts[id] as? RemoteHostSession,
         let enabled = args["viewOnly"] as? Bool else { return result(false) }

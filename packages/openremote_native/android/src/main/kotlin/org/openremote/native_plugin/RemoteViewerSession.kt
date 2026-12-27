@@ -136,6 +136,7 @@ internal class RemoteViewerSession(
     private var ended = false
     private var retainPicture = false
     private var waitingForRelease = false
+    private var pictureKept = false
     private var micAvailable = false
     private var micSequence = 0
     @Volatile private var micEpoch = 0
@@ -397,6 +398,9 @@ internal class RemoteViewerSession(
 
     // Invoked from the decoder output or pacer thread after MediaCodec enqueues
     // a frame to the Flutter surface.
+    private val decodeWatch = DecodeFailureWatch()  // decodeExecutor
+    private var watchedOutputNs = 0L  // decodeExecutor
+
     private fun recordVideoOutput() {
         val now = System.nanoTime()
         val first = synchronized(outputStatsLock) {
@@ -449,6 +453,11 @@ internal class RemoteViewerSession(
                     decodeTotalMs += elapsedMs
                     decodeCount++
                     val now = System.nanoTime()
+                    val outputNs = synchronized(outputStatsLock) { lastOutputNs }
+                    if (!colorDecoding && decodeWatch.observe(outputNs != watchedOutputNs, now)) {
+                        mainHandler.post { if (!closed) emit(mapOf("kind" to "decode-failed")) }
+                    }
+                    watchedOutputNs = outputNs
                     if (now - statsAtNs >= 1_000_000_000L) {
                         val windowNs = now - statsAtNs
                         statsAtNs = now
@@ -666,8 +675,13 @@ internal class RemoteViewerSession(
                 if (epoch != micEpoch) return
                 when (event["kind"]) {
                     "microphone-setup" -> if (micTimeout != null) {
-                        waitForMicrophone(epoch, 125_000, "virtual-device-install-cancelled")
-                        emit(mapOf("kind" to "microphone-setup"))
+                        val stage = event["stage"] as? String ?: ""
+                        when (stage) {
+                            "download" -> waitForMicrophone(epoch, 215_000, "mic-download-timeout")
+                            "install" -> waitForMicrophone(epoch, 180_000, "mic-setup-timeout")
+                            else -> waitForMicrophone(epoch, 125_000, "virtual-device-install-cancelled")
+                        }
+                        emit(mapOf("kind" to "microphone-setup", "stage" to stage))
                     }
                     "microphone-ready" -> {
                         micTimeout?.let(mainHandler::removeCallbacks) ?: return
@@ -776,7 +790,7 @@ internal class RemoteViewerSession(
     private fun emit(event: Map<String, Any?>) {
         if (closed && event["kind"] != "ended") return
         if (event["kind"] == "error") {
-            retainPicture = event["errorCode"] == "session_rejoin" || event["errorCode"] == "network_unavailable"
+            retainPicture = event["errorCode"] in setOf("session_rejoin", "network_unavailable", "recovery_failed", "signal_disconnected")
         }
         if (event["kind"] == "route" && network != null) {
             val caps = runCatching { network?.getNetworkCapabilities(network?.activeNetwork) }.getOrNull()
@@ -977,7 +991,8 @@ internal class RemoteViewerSession(
         val kind = value["kind"] as? String ?: return
         if (kind in setOf("multiscreen-set", "quality-set", "video-format-set", "video-codec-set", "display-mode-set", "session-set", "cursor-stream",
                 "display-set", "display-add", "display-remove", "display-config", "display-primary", "display-confirm", "display-retry", "unlock-request",
-                "window-list-request", "window-open", "window-close", "window-resize", "window-focus", "window-keyframe", "window-main-pause")) {
+                "window-list-request", "window-open", "window-close", "window-resize", "window-focus", "window-keyframe", "window-main-pause",
+                "gamepad-connect", "gamepad-state", "gamepad-disconnect")) {
             send(value)
         }
     }
@@ -1033,6 +1048,41 @@ internal class RemoteViewerSession(
         if (epoch != 0 || error != null) emit(mapOf("kind" to "microphone-state", "enabled" to false, "error" to error))
     }
 
+    @android.annotation.TargetApi(34)
+    fun hdrRegionLuma(crop: List<Double>, done: (Int?) -> Unit) {
+        val video = hdrSurface ?: return done(null)
+        val surface = video.getView() as? android.view.SurfaceView ?: return done(null)
+        if (closed || hdrRequest == null || crop.any { it !in 0.0..1.0 }) return done(null)
+        val rect = android.graphics.Rect(
+            (crop[0] * frameWidth).toInt(), (crop[1] * frameHeight).toInt(),
+            (crop[2] * frameWidth).toInt(), (crop[3] * frameHeight).toInt(),
+        )
+        if (rect.isEmpty) return done(null)
+        val tile = Bitmap.createBitmap(15, 15, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(surface, rect, tile, { status ->
+                val value = try {
+                    if (status == PixelCopy.SUCCESS && !closed && hdrSurface === video) {
+                        val pixels = IntArray(15 * 15)
+                        tile.getPixels(pixels, 0, 15, 0, 0, 15, 15)
+                        for (i in pixels.indices) {
+                            val p = pixels[i]
+                            pixels[i] = (54 * (p shr 16 and 255) + 183 * (p shr 8 and 255) + 19 * (p and 255)) shr 8
+                        }
+                        pixels.sort()
+                        pixels[pixels.size / 2]
+                    } else null
+                } finally {
+                    tile.recycle()
+                }
+                done(value)
+            }, mainHandler)
+        } catch (_: IllegalArgumentException) {
+            tile.recycle()
+            done(null)
+        }
+    }
+
     fun screenshot(onResult: (Map<String, Any?>?) -> Unit) {
         if (hdrRequest != null) return onResult(null)
         val w = frameWidth
@@ -1062,20 +1112,7 @@ internal class RemoteViewerSession(
         }
     }
 
-    @Synchronized
-    fun stop() {
-        wifiLock.setActive(false)
-        if (closed) return
-        stopMicrophone()
-        closed = true
-        runCatching { unregisterNetwork?.invoke() }
-        unregisterNetwork = null
-        hdrCheck?.let(mainHandler::removeCallbacks)
-        hdrCheck = null
-        hdrSurface = null
-        val colorTexture = trueColorTexture
-        trueColorTexture = null
-        audio.stop()
+    private fun closeCore() {
         val handle = coreHandle
         if (handle > 0L && !sendExecutor.isShutdown) {
             val rel = toJsonObject(mapOf("kind" to "input", "input" to mapOf("kind" to "release")))
@@ -1093,6 +1130,37 @@ internal class RemoteViewerSession(
         } else {
             coreHandle = 0L
         }
+    }
+
+    /** Ends the session but leaves the last frame in its texture until [stop]. */
+    @Synchronized
+    fun disconnect() {
+        if (closed || pictureKept) return
+        pictureKept = true
+        mainHandler.removeCallbacks(releaseTimeout)
+        wifiLock.setActive(false)
+        stopMicrophone()
+        runCatching { unregisterNetwork?.invoke() }
+        unregisterNetwork = null
+        audio.stop()
+        closeCore()
+    }
+
+    @Synchronized
+    fun stop() {
+        wifiLock.setActive(false)
+        if (closed) return
+        stopMicrophone()
+        closed = true
+        runCatching { unregisterNetwork?.invoke() }
+        unregisterNetwork = null
+        hdrCheck?.let(mainHandler::removeCallbacks)
+        hdrCheck = null
+        hdrSurface = null
+        val colorTexture = trueColorTexture
+        trueColorTexture = null
+        audio.stop()
+        closeCore()
         sendExecutor.shutdown()
         val releaseVideo = Runnable {
             multiScreenDecoders.values.forEach { it.release() }
@@ -1116,6 +1184,10 @@ internal class RemoteViewerSession(
 
     private fun finish() {
         wifiLock.setActive(false)
+        if (pictureKept && !closed) {
+            waitingForRelease = true
+            return
+        }
         // EOF can precede the Dart error callback. viewerStop releases the
         // picture after handoff. Bound its lifetime if the engine disappears.
         if (retainPicture && !closed) {

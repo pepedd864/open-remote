@@ -142,6 +142,7 @@ class _SessionPreviewPageState extends State<SessionPreviewPage>
         _coordinator.toggleViewMode();
       case LocalShortcut.fullScreen:
         unawaited(OpenRemoteNative.toggleFullScreen());
+      case LocalShortcut.togglePointerLock:
       case LocalShortcut.miniWindow:
       case LocalShortcut.toolbar:
       case LocalShortcut.annotate:
@@ -579,26 +580,34 @@ class _SessionPreviewPageState extends State<SessionPreviewPage>
       );
     }
     if (!_coordinator.connecting && !opening) return null;
-    if (_coordinator.phase == RemotePhase.switching) {
+    final connected = _remoteKey.currentState?.connectedOnce ?? false;
+    if (_coordinator.phase == RemotePhase.switching && connected) {
       return ReconnectOverlay(badgeKey: _hdrReconnect);
     }
     final s = S.of(context);
     final ended =
         _coordinator.phase == RemotePhase.failed ||
         _coordinator.phase == RemotePhase.ended;
+    final failure = ended
+        ? connectionFailure(
+            s,
+            device: widget.deviceName,
+            connected: connected,
+            ended: _coordinator.phase == RemotePhase.ended,
+            error: _coordinator.problem,
+          )
+        : null;
     return SessionConnectingCover(
       // One card from the first check to the first picture. A new key for every
       // step made it flash.
       key: ValueKey(ended ? _coordinator.phase : 'session-connecting'),
       wallpaper: widget.wallpaper,
       seed: widget.seed,
-      label: switch (_coordinator.phase) {
-        RemotePhase.switching => s.reconnectingSession,
+      reason: failure?.reason,
+      label: failure?.title ?? switch (_coordinator.phase) {
+        RemotePhase.preparingVideo => s.preparingRemoteVideo,
         RemotePhase.waiting when _coordinator.remote?.isAssist == true =>
           s.waitingApproval,
-        RemotePhase.failed =>
-          connectionMessage(_coordinator.problem ?? s.remoteFailed),
-        RemotePhase.ended => _coordinator.problem ?? s.remoteEnded,
         _ =>
           widget.connection.generation > 0
               ? s.reconnectingSession
@@ -615,7 +624,7 @@ class _SessionPreviewPageState extends State<SessionPreviewPage>
     final rawProblem = _coordinator.problem;
     final detail =
         _remoteKey.currentState?.recoveryDetail ??
-        (rawProblem != null && connectionMessage(rawProblem) != rawProblem
+        (rawProblem != null && connectionText(s, rawProblem) != rawProblem
             ? rawProblem
             : null);
     final close = ORButton(
@@ -633,11 +642,12 @@ class _SessionPreviewPageState extends State<SessionPreviewPage>
         close,
         if (detail != null)
           ORButton(
-            label: '详情',
+            label: s.connectionDetail,
             size: ORButtonSize.small,
+            variant: ORButtonVariant.secondary,
             onPressed: () => showConnectionDetail(context, detail),
           ),
-        ORButton(
+        if (!signInExpired(rawProblem)) ORButton(
           label: problem == null ? s.remoteDisplayReconnect : s.connectWithCode,
           size: ORButtonSize.small,
           onPressed: problem == null
@@ -769,6 +779,16 @@ class _SessionPreviewPageState extends State<SessionPreviewPage>
             ),
             onAssistCodeError: (problem) => unawaited(_retryAssistCode(problem)),
             localCursor: _coordinator.localCursor,
+            onLocalCursorChanged: _coordinator.setLocalCursor,
+            nativeTouch: _coordinator.nativeTouch,
+            onNativeTouchChanged: _coordinator.setNativeTouch,
+            onHostNativeTouchChanged: _coordinator.setHostNativeTouch,
+            pointerLockBlocked:
+                _menuOpen ||
+                _menuMounted ||
+                cover != null ||
+                notice?.coversPicture == true,
+            actualSize: _coordinator.actualSize,
             muted: !_coordinator.playSound,
             preferredBitrate: _coordinator.preferredBitrate,
             preferredLimit: _coordinator.preferredStreamLimit,

@@ -22,6 +22,9 @@ enum _SessionPanel {
   peripherals,
   peripheralsKeyboard,
   peripheralsMouse,
+  peripheralsGamepad,
+  gamepadTest,
+  gamepadControls,
   more,
   network,
   toolbar,
@@ -35,6 +38,9 @@ enum _SessionPanel {
     peripherals ||
     peripheralsKeyboard ||
     peripheralsMouse ||
+    peripheralsGamepad ||
+    gamepadTest ||
+    gamepadControls ||
     toolbar ||
     advanced ||
     guide ||
@@ -46,7 +52,8 @@ enum _SessionPanel {
     streamResolution || codec || bitrate => stream,
     customBitrate => bitrate,
     virtualDisplayCreate || resolution || refreshRate || displayScale => display,
-    peripheralsKeyboard || peripheralsMouse => peripherals,
+    peripheralsKeyboard || peripheralsMouse || peripheralsGamepad => peripherals,
+    gamepadTest || gamepadControls => peripheralsGamepad,
     network || toolbar || advanced || guide => more,
     _ => controls,
   };
@@ -68,6 +75,9 @@ enum _SessionPanel {
     peripherals => s.peripherals,
     peripheralsKeyboard => s.keyboard,
     peripheralsMouse => s.mouse,
+    peripheralsGamepad => s.gamepad,
+    gamepadTest => s.gamepadTest,
+    gamepadControls => s.gamepadControls,
     more => s.more,
     network => s.networkStatus,
     toolbar => s.toolbarVisibility,
@@ -133,6 +143,177 @@ class _QuickActions extends StatelessWidget {
   );
 }
 
+class _GamepadDeadZone extends StatelessWidget {
+  const _GamepadDeadZone({required this.controller});
+  final GamepadController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.or.text;
+    final value = controller.profile.deadZone;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        _OperationsSheet._inset,
+        ORSpace.sm,
+        _OperationsSheet._inset,
+        ORSpace.sm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  S.of(context).gamepadDeadZone,
+                  style: t.body.copyWith(color: Colors.white),
+                ),
+              ),
+              Text(
+                '${(value * 100).round()}%',
+                style: t.mono.copyWith(color: _Glass.secondary),
+              ),
+            ],
+          ),
+          Slider(
+            key: const ValueKey('gamepad-dead-zone'),
+            value: value,
+            max: GamepadProfile.maxDeadZone,
+            divisions: 30,
+            activeColor: context.or.colors.accent,
+            inactiveColor: Colors.white24,
+            onChanged: (next) => controller.update((p) => p.deadZone = next),
+          ),
+          Text(
+            S.of(context).gamepadDeadZoneHint,
+            style: t.caption.copyWith(color: _Glass.secondary),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What the remote computer would receive, drawn live.
+class _GamepadView extends StatelessWidget {
+  const _GamepadView({required this.state});
+  final ValueListenable<GamepadState> state;
+
+  static const _buttons = [
+    GamepadControl.a,
+    GamepadControl.b,
+    GamepadControl.x,
+    GamepadControl.y,
+    GamepadControl.lb,
+    GamepadControl.rb,
+    GamepadControl.ls,
+    GamepadControl.rs,
+    GamepadControl.back,
+    GamepadControl.start,
+    GamepadControl.guide,
+    GamepadControl.up,
+    GamepadControl.down,
+    GamepadControl.left,
+    GamepadControl.right,
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final t = context.or.text;
+    final accent = context.or.colors.accent;
+    Widget stick(String label, int x, int y) => Column(
+      children: [
+        Container(
+          width: 84,
+          height: 84,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: _Glass.tertiary),
+          ),
+          alignment: Alignment(x / 32767, -y / 32767),
+          child: Container(
+            width: 18,
+            height: 18,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: x == 0 && y == 0 ? _Glass.secondary : accent,
+            ),
+          ),
+        ),
+        const SizedBox(height: ORSpace.xs),
+        Text(label, style: t.caption.copyWith(color: _Glass.secondary)),
+      ],
+    );
+    Widget trigger(String label, int value) => Expanded(
+      child: Row(
+        children: [
+          Text(label, style: t.caption.copyWith(color: _Glass.secondary)),
+          const SizedBox(width: ORSpace.xs),
+          Expanded(
+            child: LinearProgressIndicator(
+              value: value / 255,
+              minHeight: 6,
+              color: accent,
+              backgroundColor: Colors.white24,
+            ),
+          ),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.all(_OperationsSheet._inset),
+      child: ValueListenableBuilder(
+        valueListenable: state,
+        builder: (context, pad, _) => Column(
+          spacing: ORSpace.md,
+          children: [
+            Row(
+              children: [
+                trigger('LT', pad.lt),
+                const SizedBox(width: ORSpace.md),
+                trigger('RT', pad.rt),
+              ],
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                stick(s.gamepadLeftStick, pad.lx, pad.ly),
+                stick(s.gamepadRightStick, pad.rx, pad.ry),
+              ],
+            ),
+            Wrap(
+              spacing: ORSpace.xs,
+              runSpacing: ORSpace.xs,
+              alignment: WrapAlignment.center,
+              children: [
+                for (final button in _buttons)
+                  Container(
+                    key: ValueKey('gamepad-${button.name}'),
+                    constraints: const BoxConstraints(minWidth: 36),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: ORSpace.sm,
+                      vertical: ORSpace.xs,
+                    ),
+                    decoration: BoxDecoration(
+                      color: pad.holds(button) ? accent : Colors.white12,
+                      borderRadius: BorderRadius.circular(ORRadius.md),
+                    ),
+                    child: Text(
+                      s.gamepadControl(button),
+                      textAlign: TextAlign.center,
+                      style: t.caption.copyWith(color: Colors.white),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _OperationsSheet extends StatelessWidget {
   static const _inset = ORSpace.md;
 
@@ -168,6 +349,7 @@ class _OperationsSheet extends StatelessWidget {
       session._mobileInput,
       session._keyboardSettings,
       session._immersiveMouse,
+      session._gamepad,
     ]),
     builder: (context, _) => ListenableBuilder(
       listenable: session._panel.value.needsLiveStats
@@ -211,6 +393,15 @@ class _OperationsSheet extends StatelessWidget {
     final canChangeMode = canManageDisplays &&
         (currentDisplay?.virtual == true || !stats.usesColorStream);
     final inputs = session._mobileInputs.value;
+    final devices = session._peripherals.value;
+    final mouse = session._immersiveMouse;
+    // Some platforms confirm capture without listing a named mouse.
+    final canToggleLock = mouse.canToggle && (mouse.shortcutPaused || mouse.isEffectivelyLocked);
+    final mouseStatus = mouse.shortcutPaused
+        ? s.immersiveMousePaused
+        : mouse.isEffectivelyLocked
+        ? s.immersiveMouseLocked
+        : s.immersiveMouseNotLocked;
     final latency = stats.rtt == null ? '—' : '${stats.rtt} ms';
     String size(Size? value) => value == null
         ? '—'
@@ -648,6 +839,17 @@ class _OperationsSheet extends StatelessWidget {
                 ? (value) => m.updateOptions(() => m.touchMode = value)
                 : null,
           ),
+          if (m.touchMode && session._hostSupportsNativeTouch) ...[
+            const _GlassDivider(indent: _inset),
+            toggle(
+              s.nativeMultiTouch,
+              m.nativeTouch,
+              controlsEnabled
+                  ? (value) => m.updateOptions(() => m.nativeTouch = value)
+                  : null,
+              detail: s.nativeMultiTouchHint,
+            ),
+          ],
           if (!m.touchMode) ...[
             choice<bool>(
               m.drawCursorLocally,
@@ -721,7 +923,8 @@ class _OperationsSheet extends StatelessWidget {
               row(s.remoteDisplaysUnavailable)
             else
               row(s.readingRemoteDisplays),
-          if (displays.listTimedOut && session._phase == RemotePhase.connecting)
+          if (displays.listTimedOut &&
+              (session._phase == RemotePhase.connecting || session._phase == RemotePhase.preparingVideo))
             row(
               s.remoteDisplayReconnect,
               isAction: true,
@@ -939,15 +1142,18 @@ class _OperationsSheet extends StatelessWidget {
       ],
       _SessionPanel.codec => [
         group([
-          for (final codec in videoCodecChoices)
+          for (final codec in stats.codecMenuChoices)
             row(
-              videoCodecLabel(codec, s),
+              videoEncoderLabel(codec, s),
               selected: !stats.usesColorStream && stats.codecPreference == codec,
               detail: stats.codecUnsupported(codec) ? s.unsupportedOnRemote : null,
-              trailing: stats.codecOptions[codec] == true
+              trailing: stats.softwareCodecs.contains(splitVideoChoice(codec).$1) ||
+                      stats.codecEncoders.isEmpty && stats.codecOptions[codec] == true
                   ? Padding(
                       padding: const EdgeInsets.only(right: ORSpace.sm),
-                      child: ORTag(label: s.hardwareEncoderTag, accent: true),
+                      child: stats.softwareCodecs.contains(splitVideoChoice(codec).$1)
+                          ? ORTag(label: s.softwareDecodeTag)
+                          : ORTag(label: s.hardwareEncoderTag, accent: true),
                     )
                   : null,
               onTap:
@@ -1159,7 +1365,12 @@ class _OperationsSheet extends StatelessWidget {
           destination(
             _SessionPanel.peripheralsMouse,
             Icons.mouse_outlined,
-            value: session._peripherals.value.primaryMouseName ?? s.noneConnected,
+            value: devices.primaryMouseName ?? (canToggleLock ? mouseStatus : s.noneConnected),
+          ),
+          destination(
+            _SessionPanel.peripheralsGamepad,
+            AppIcons.gamepad,
+            value: session._gamepad.active?.name ?? s.noneConnected,
           ),
           toggle(
             s.forwardHardware,
@@ -1182,6 +1393,7 @@ class _OperationsSheet extends StatelessWidget {
             icon: Icons.mic_none_outlined,
             detail: session._micInstalling
                 ? s.micInstallOnHost(
+                    downloading: session._micDownloading,
                     windows: session._remote?.platform == 'windows',
                     linux: session._remote?.platform == 'linux',
                   )
@@ -1202,20 +1414,164 @@ class _OperationsSheet extends StatelessWidget {
           ),
         ]),
       ],
+      _SessionPanel.peripheralsGamepad => [
+        group([
+          if (session._gamepad.active case final pad?)
+            row(
+              pad.name,
+              icon: AppIcons.gamepad,
+              titleMaxLines: 1,
+              detail: s.gamepadStatus(
+                session._gamepad.link,
+                session._gamepad.error,
+              ),
+            )
+          else
+            Padding(
+              key: const ValueKey('peripherals-gamepad-empty'),
+              padding: const EdgeInsets.symmetric(
+                horizontal: _inset,
+                vertical: ORSpace.lg,
+              ),
+              child: Column(
+                children: [
+                  Icon(AppIcons.gamepad, size: 28, color: _Glass.secondary),
+                  const SizedBox(height: ORSpace.sm),
+                  Text(
+                    s.noGamepadConnected,
+                    style: t.bodyStrong.copyWith(color: Colors.white),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: ORSpace.xs),
+                  Text(
+                    s.noGamepadConnectedHint(
+                      ios: defaultTargetPlatform == TargetPlatform.iOS,
+                    ),
+                    style: t.caption.copyWith(color: _Glass.secondary),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          if (session._gamepad.active != null &&
+              session._gamepad.link == GamepadLink.driverMissing)
+            row(
+              s.gamepadInstallDriver,
+              isAction: true,
+              detail: s.gamepadInstallDriverHint,
+              enabled: controlsEnabled,
+              onTap: () => session._gamepad.retry(install: true),
+            ),
+          if (session._gamepad.active != null &&
+              session._gamepad.link == GamepadLink.failed)
+            row(
+              s.retry,
+              isAction: true,
+              enabled: controlsEnabled,
+              onTap: session._gamepad.retry,
+            ),
+          toggle(
+            s.gamepadEnabled,
+            session._gamepad.enabled,
+            session._gamepad.setEnabled,
+            detail: s.gamepadEnabledHint,
+          ),
+        ]),
+        if (session._gamepad.active != null) ...[
+          if (session._gamepad.limited)
+            group([
+              row(
+                s.gamepadLimited,
+                icon: Icons.info_outline_rounded,
+                detail: s.gamepadLimitedHint,
+              ),
+            ]),
+          group([
+            destination(
+              _SessionPanel.gamepadTest,
+              Icons.sports_esports_outlined,
+            ),
+            destination(
+              _SessionPanel.gamepadControls,
+              Icons.swap_horiz_rounded,
+              value: session._gamepad.profile.custom.isEmpty
+                  ? s.gamepadDefault
+                  : s.gamepadCustom,
+            ),
+          ]),
+          group([
+            toggle(
+              s.gamepadSwapFaceButtons,
+              session._gamepad.profile.swapFaceButtons,
+              (value) =>
+                  session._gamepad.update((p) => p.swapFaceButtons = value),
+              detail: s.gamepadSwapFaceButtonsHint,
+            ),
+            toggle(
+              s.gamepadRumble,
+              session._gamepad.profile.rumble,
+              (value) => session._gamepad.update((p) => p.rumble = value),
+            ),
+            _GamepadDeadZone(controller: session._gamepad),
+          ]),
+        ],
+      ],
+      _SessionPanel.gamepadTest => [
+        group([_GamepadView(state: session._gamepad.live)]),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: _inset),
+          child: Text(
+            s.gamepadTestHint,
+            style: t.caption.copyWith(color: _Glass.secondary),
+          ),
+        ),
+      ],
+      _SessionPanel.gamepadControls => [
+        group([
+          for (final control in GamepadControl.values)
+            row(
+              s.gamepadControl(control),
+              text: session._gamepad.capturing == control
+                  ? s.gamepadCapture(control)
+                  : session._gamepad.profile.custom.containsKey(control)
+                  ? s.gamepadCustom
+                  : session._gamepad.sourceOf(control) == null
+                  ? s.gamepadNoSource
+                  : s.gamepadDefault,
+              selected: session._gamepad.capturing == control ? true : null,
+              onTap: session._gamepad.active == null
+                  ? null
+                  : () => session._gamepad.capture(
+                      session._gamepad.capturing == control ? null : control,
+                    ),
+            ),
+        ]),
+        group([
+          row(
+            s.gamepadResetControls,
+            isAction: true,
+            enabled: session._gamepad.profile.custom.isNotEmpty,
+            onTap: session._gamepad.resetControls,
+          ),
+        ]),
+      ],
       _SessionPanel.peripheralsMouse => [
         group([
-          if (session._peripherals.value.hasMouse)
-            for (final mouse in session._peripherals.value.mice)
+          if (devices.hasMouse || canToggleLock) ...[
+            for (final name in devices.hasMouse ? devices.mice.map((m) => m.name) : [s.mouse])
               row(
-                mouse.name,
+                name,
                 icon: Icons.mouse_outlined,
-                text: session._mobileInput.immersiveMouse
-                    ? (session._immersiveMouse.shortcutPaused
-                          ? s.immersiveMousePaused
-                          : s.immersiveMouseLocked)
-                    : null,
-              )
-          else
+                text: session._mobileInput.immersiveMouse ? mouseStatus : null,
+              ),
+            if (canToggleLock)
+              row(
+                mouse.shortcutPaused ? s.immersiveMouseResumeAction : s.immersiveMousePauseAction,
+                icon: mouse.shortcutPaused ? Icons.lock_outline_rounded : Icons.lock_open_rounded,
+                isAction: true,
+                onTap: session._togglePointerCapture,
+              ),
+          ] else
             Padding(
               key: const ValueKey('peripherals-mouse-empty'),
               padding: const EdgeInsets.symmetric(
@@ -1544,6 +1900,12 @@ class _OperationsSheet extends StatelessWidget {
             icon: Icons.touch_app_outlined,
             detail: s.touchControlsHelp,
           ),
+          if (session._hostSupportsNativeTouch)
+            row(
+              s.nativeMultiTouch,
+              icon: Icons.pan_tool_alt_outlined,
+              detail: s.nativeTouchControlsHelp,
+            ),
           row(
             s.mousePointer,
             icon: Icons.mouse_outlined,

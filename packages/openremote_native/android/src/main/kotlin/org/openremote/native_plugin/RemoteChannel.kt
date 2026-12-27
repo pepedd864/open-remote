@@ -89,6 +89,9 @@ internal class RemoteChannel(
                 }
                 result.success(null)
             }
+            "videoCapabilities" -> result.success(
+                mapOf("encoders" to emptyList<String>(), "decoders" to RemoteVideoDecoder.decoders()),
+            )
             "viewerStart" -> {
                 val server = args["server"] as? String
                 val token = args["token"] as? String
@@ -173,6 +176,15 @@ internal class RemoteChannel(
                 if (session == null) result.error("no_session", null, null)
                 else { session.setMicrophone(args["enabled"] == true); result.success(null) }
             }
+            "viewerRegionLuma" -> {
+                val session = viewers[id]
+                val crop = (args["crop"] as? List<*>)?.mapNotNull { it as? Double }
+                if (session == null || crop == null || crop.size != 4 || Build.VERSION.SDK_INT < 34) {
+                    result.success(null)
+                } else {
+                    session.hdrRegionLuma(crop) { result.success(it) }
+                }
+            }
             "viewerScreenshot" -> {
                 val session = viewers[id]
                 val slot = (args["slot"] as? Number)?.toInt() ?: 0
@@ -194,7 +206,8 @@ internal class RemoteChannel(
                 result.success(null)
             }
             "viewerStop" -> {
-                viewers[id]?.stop()
+                if (call.argument<Boolean>("keepPicture") == true) viewers[id]?.disconnect()
+                else viewers[id]?.stop()
                 result.success(null)
             }
             else -> result.notImplemented()

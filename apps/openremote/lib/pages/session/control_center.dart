@@ -40,6 +40,10 @@ List<ORMenuEntry> controlCenterEntries(
   VoidCallback? onFiles,
   bool localCursor = true,
   ValueChanged<bool>? onCursor,
+  bool nativeTouch = false,
+  ValueChanged<bool>? onNativeTouch,
+  bool actualSize = false,
+  ValueChanged<bool>? onActualSize,
   bool fullScreen = false,
   VoidCallback? onFullScreen,
   bool showNetwork = false,
@@ -74,6 +78,7 @@ List<ORMenuEntry> controlCenterEntries(
   String? singleWindowBadge,
   String viewModeShortcut = '⌥⇧V',
   String fullScreenShortcut = 'fn F',
+  String? pointerLockShortcut,
 }) => [
       ORMenuItem(label: s.sessionDisplays, icon: Icons.desktop_windows_outlined, children: displayEntries ?? [
         ORMenuItem(label: s.currentDisplay, shortcut: s.display1),
@@ -104,8 +109,17 @@ List<ORMenuEntry> controlCenterEntries(
         const ORMenuItem(label: 'HDR', enabled: false),
       ]),
       ORMenuItem(label: s.window, icon: Icons.crop_square_rounded, children: [
-        ORMenuItem(label: s.fitWindow, checked: true),
-        ORMenuItem(label: s.originalSize),
+        ORMenuItem(
+          label: s.fitWindow,
+          checked: !actualSize || onActualSize == null,
+          onTap: onActualSize == null ? null : () => onActualSize(false),
+        ),
+        ORMenuItem(
+          label: s.originalSize,
+          checked: actualSize && onActualSize != null,
+          enabled: onActualSize != null,
+          onTap: onActualSize == null ? null : () => onActualSize(true),
+        ),
       ]),
       if (onOpenSingleWindow != null || singleWindowDetail != null)
         ORMenuItem(
@@ -178,6 +192,7 @@ List<ORMenuEntry> controlCenterEntries(
           ORMenuItem(
             label: s.remoteMouse,
             detail: s.remoteMouseHint,
+            shortcut: pointerLockShortcut,
             checked: !localCursor,
             enabled: !viewOnly,
             onTap: onCursor == null ? null : () => onCursor(false),
@@ -190,6 +205,15 @@ List<ORMenuEntry> controlCenterEntries(
             onTap: onCursor == null ? null : () => onCursor(true),
           ),
         ]),
+        if (onNativeTouch != null)
+          ORMenuItem(
+            label: s.nativeMultiTouch,
+            icon: Icons.touch_app_outlined,
+            detail: s.desktopNativeMultiTouchHint,
+            checked: nativeTouch,
+            enabled: !viewOnly,
+            onTap: () => onNativeTouch(!nativeTouch),
+          ),
         const ORMenuDivider(),
         ORMenuHeader(s.microphone),
         ORMenuItem(
@@ -294,13 +318,18 @@ class RemoteQualityMenu {
         badge: stats.codecPending ? '…' : null,
         enabled: !hdr && !busy && stats.codecOptions.isNotEmpty,
         children: [
-          for (final codec in videoCodecChoices)
+          for (final codec in stats.codecMenuChoices)
             ORMenuItem(
-              label: videoCodecLabel(codec, s),
+              label: videoEncoderLabel(codec, s),
               checked: !stats.usesColorStream && stats.codecPreference == codec,
               enabled: stats.canSelectCodec(codec),
               detail: stats.codecUnsupported(codec) ? s.unsupportedOnRemote : null,
-              badge: stats.codecOptions[codec] == true ? s.hardwareEncoderTag : null,
+              // One tag at most: decoding on the CPU matters more to the user.
+              badge: stats.softwareCodecs.contains(splitVideoChoice(codec).$1)
+                  ? s.softwareDecodeTag
+                  : stats.codecEncoders.isEmpty && stats.codecOptions[codec] == true
+                  ? s.hardwareEncoderTag
+                  : null,
               onTap: () => onCodec(codec),
             ),
         ],

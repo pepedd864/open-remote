@@ -116,7 +116,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: ORSpace.md),
                     child: Text(
-                      g.favoritesError!,
+                      s.said(g.favoritesError!),
                       style: t.caption.copyWith(color: c.danger),
                     ),
                   ),
@@ -164,7 +164,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
     if (widget.embedded) return listContent;
 
     return ColoredBox(
-      color: m.isPhone ? c.background : c.surface,
+      color: m.isPhone ? c.background : context.or.pageBackground,
       child: Column(
         children: [
           if (m.isPhone)
@@ -344,7 +344,7 @@ class PhoneFavoritesPage extends StatelessWidget {
                   child: g.favoritesLoading
                       ? ORLoadingState(message: s.loadingFavorites)
                       : OREmptyState(
-                          title: g.favoritesError ?? s.emptyFavoritesTitle,
+                          title: s.reason(g.favoritesError) ?? s.emptyFavoritesTitle,
                           icon: AppIcons.star,
                           action: TextButton(
                             onPressed: g.favoritesError == null ? add : g.refreshFavorites,

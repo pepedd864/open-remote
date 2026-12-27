@@ -1029,10 +1029,14 @@ void main() {
     await openControl('Peripherals');
     expect(find.text('Add to toolbar'), findsOneWidget);
     final mic = find.text('Microphone');
+    await tester.ensureVisible(mic);
+    await tester.pumpAndSettle();
     await tester.tap(mic);
     await tester.pumpAndSettle();
     expect(micStates, [true]);
-    await event({'kind': 'microphone-setup'});
+    await event({'kind': 'microphone-setup', 'stage': 'download'});
+    expect(find.text('Downloading the microphone driver on the host…'), findsOneWidget);
+    await event({'kind': 'microphone-setup', 'stage': 'install'});
     expect(
       find.text(
         'Confirm the virtual microphone installation on the remote Mac.',
@@ -1052,6 +1056,8 @@ void main() {
     await tester.tap(mic);
     await tester.pumpAndSettle();
     expect(micStates, [true, false]);
+    await tester.ensureVisible(find.text('Add to toolbar'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Add to toolbar'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Back'));
@@ -1071,12 +1077,16 @@ void main() {
     expect(micStates, [true, false, true, false]);
     expect(tester.widget<ORActionTile>(micTile).active, isFalse);
     await openControl('Peripherals');
+    await tester.ensureVisible(find.text('Add to toolbar'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Add to toolbar'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
     expect(micTile, findsNothing);
     await openControl('Peripherals');
+    await tester.ensureVisible(find.text('Add to toolbar'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Add to toolbar'));
     await tester.pumpAndSettle();
 
@@ -1198,8 +1208,8 @@ void main() {
     await event({'kind': 'error', 'error': problem});
     expect(pending, findsNothing);
     expect(find.text('Remote displays unavailable'), findsOneWidget);
-    expect(find.text('被控端没有可用的桌面，请先在电脑上登录'), findsOneWidget);
-    expect(find.text('详情'), findsOneWidget);
+    expect(find.text('The host has no desktop available. Sign in on that computer first'), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
     expect(find.text(problem), findsNothing);
     expect(find.descendant(of: display, matching: find.text(problem)), findsNothing);
     expect(tester.takeException(), isNull);
