@@ -15,3 +15,6 @@ build/
 __pycache__/
 packages/openremote_native/ios/openremote_native/OpenRemoteViewerCore.xcframework/
 packages/openremote_native/android/src/main/jniLibs/
+
+# Local reverse proxy configuration
+/deploy/open-remote.nginx.conf
