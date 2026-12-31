@@ -27,6 +27,19 @@ func ignoredInterfaceName(name string) bool {
 	return strings.HasPrefix(n, "ap") && len(n) > 2 && n[2] >= '0' && n[2] <= '9'
 }
 
+// iOS cellular interfaces (pdp_ip0, pdp_ip1, ...) can be point-to-point.
+// Excluding them leaves ICE without a socket for either STUN or TURN on cellular.
+func allowInterfaceFlags(goos, name string, flags net.Flags) bool {
+	if flags&net.FlagUp == 0 {
+		return false
+	}
+	if flags&net.FlagPointToPoint == 0 || goos == "android" {
+		return true
+	}
+	index, cellular := strings.CutPrefix(name, "pdp_ip")
+	return goos == "ios" && cellular && index != "" && strings.Trim(index, "0123456789") == ""
+}
+
 // A filter makes Pion bind a separate STUN and UDP TURN socket to each
 // eligible address. Do not start transactions on virtual or scoped paths.
 func usableInterface(name string) bool {
@@ -37,7 +50,7 @@ func usableInterface(name string) bool {
 		if ifaces, err := SystemInterfaces(); err == nil {
 			for _, ifc := range ifaces {
 				if ifc.Name == name {
-					return ifc.Flags&net.FlagUp != 0 && (runtime.GOOS == "android" || ifc.Flags&net.FlagPointToPoint == 0)
+					return allowInterfaceFlags(runtime.GOOS, name, ifc.Flags)
 				}
 			}
 		}
@@ -48,7 +61,7 @@ func usableInterface(name string) bool {
 	if err != nil {
 		return runtime.GOOS == "android"
 	}
-	return iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagRunning != 0 && (runtime.GOOS == "android" || iface.Flags&net.FlagPointToPoint == 0)
+	return iface.Flags&net.FlagRunning != 0 && allowInterfaceFlags(runtime.GOOS, name, iface.Flags)
 }
 func usableIP(ip net.IP) bool { return ip.IsLoopback() || ip.IsGlobalUnicast() }
 
