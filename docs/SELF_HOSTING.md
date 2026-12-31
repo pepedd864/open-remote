@@ -44,6 +44,16 @@ Open these ports in your firewall and cloud security group:
 
 When both peers use the same relay instance, traffic between their allocations is forwarded locally to avoid consuming extra public outbound bandwidth. Single-sided and cross-instance relaying requires the allocated UDP ports to map 1:1 to a reachable public IPv4 address.
 
+## Multiple STUN servers
+
+By default, Compose uses `stun:${TURN_DOMAIN}:3478`. To include a second STUN server on another network, set the full list in `deploy/.env`:
+
+```dotenv
+STUN_URLS=stun:turn.example.com:3478,stun:stun.example.net:3478
+```
+
+With `open-remote signal`, repeat `-stun-url` or pass a comma-separated list. Both peers receive all distinct URLs in the order given. Each STUN server can see the public addresses of peers that contact it. TURN settings are unchanged.
+
 ## Relay control
 
 ### Direct-only mode (startup switch)

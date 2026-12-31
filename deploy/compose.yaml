@@ -18,7 +18,7 @@ services:
       - -max-connections=${MAX_CONNECTIONS:-1024}
       - -max-accounts=${MAX_ACCOUNTS:-1024}
       - -relay-video-kbps=${RELAY_VIDEO_KBPS:-0}
-      - -stun-url=stun:${TURN_DOMAIN:?Set TURN_DOMAIN}:3478
+      - -stun-url=${STUN_URLS:-stun:${TURN_DOMAIN:?Set TURN_DOMAIN}:3478}
       - -turn-url=turn:${TURN_DOMAIN}:3478?transport=udp
       - -turn-tcp-url=turn:${TURN_DOMAIN}:3478?transport=tcp
     environment:

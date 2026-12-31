@@ -20,6 +20,7 @@ import (
 	osSignal "os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -223,6 +224,24 @@ func main() {
 	}
 }
 
+type stunURLs []string
+
+func (urls *stunURLs) add(value string) error {
+	if value == "" {
+		return nil // Preserve the existing -stun-url= setting.
+	}
+	for raw := range strings.SplitSeq(value, ",") {
+		raw = strings.TrimSpace(raw)
+		if err := signal.ValidateICEURL(raw, "stun"); err != nil {
+			return err
+		}
+		if !slices.Contains(*urls, raw) {
+			*urls = append(*urls, raw)
+		}
+	}
+	return nil
+}
+
 func serve(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("signal", flag.ExitOnError)
 	listen := flags.String("listen", "127.0.0.1:8080", "HTTP listen address")
@@ -237,7 +256,8 @@ func serve(ctx context.Context, args []string) error {
 	minHost := flags.String("minimum-host-version", "", "minimum compatible host app version")
 	forceUpdate := flags.Bool("force-host-update", false, "update opted-in hosts below the minimum version")
 	flutterWebDir := flags.String("flutter-web-dir", "", "optional Flutter web build served at /")
-	stun := flags.String("stun-url", "", "optional STUN URL: stun:host:port")
+	var stun stunURLs
+	flags.Func("stun-url", "STUN URLs (stun:host:port), repeatable or comma-separated", stun.add)
 	turn := flags.String("turn-url", "", "optional TURN URL: turn:host:port?transport=udp")
 	turnTCP := flags.String("turn-tcp-url", "", "optional TCP TURN URL: turn:host:port?transport=tcp")
 	statsURL := flags.String("relay-stats-url", "", "loopback relay /stats URL")
@@ -319,11 +339,6 @@ func serve(ctx context.Context, args []string) error {
 		turnURLs = nil
 		log.Print("relay disabled: sessions connect directly or fail")
 	}
-	if *stun != "" {
-		if err := signal.ValidateICEURL(*stun, "stun"); err != nil {
-			return err
-		}
-	}
 	var accounts *signal.AccountStore
 	if *accountDir != "" {
 		accounts, err = signal.OpenAccounts(*accountDir)
@@ -356,8 +371,8 @@ func serve(ctx context.Context, args []string) error {
 	}
 	broker := signal.NewServer(signal.ServerConfig{RelayStats: stats, TrustedProxy: trustedProxy, RelayOnly: *relayOnly, RelayDisabled: *noRelay, RelayVideoBitrate: *relayKbps * 1000, MaxSession: *maxSession, MaxConnections: *maxConnections, HostKey: hostKey, Accounts: accounts, Mailer: mailer, AdminEmails: adminEmails, AdminWithout2FA: !*admin2FA, UpdatesDirectory: *updatesDir, ServerUpdate: signal.ServerUpdateConfig{Enabled: *checkUpdates}, Compatibility: compatibility, FlutterWebDirectory: *flutterWebDir, IssueICE: func(expiry time.Time) []signal.ICEServer {
 		var servers []signal.ICEServer
-		if *stun != "" {
-			servers = append(servers, signal.ICEServer{URLs: []string{*stun}})
+		if len(stun) > 0 {
+			servers = append(servers, signal.ICEServer{URLs: stun})
 		}
 		if len(turnURLs) > 0 {
 			user, pass := turnrelay.Credentials(secret, expiry)

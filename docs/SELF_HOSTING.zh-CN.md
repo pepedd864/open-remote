@@ -44,6 +44,16 @@ docker compose up -d --build
 
 两端使用同一中继实例时，实例会在本机直接转发两端分配的流量，避免重复消耗公网出站带宽；单端中继和跨实例中继需要将分配的 UDP 端口按原端口映射到可达的公网 IPv4。
 
+## 配置多个 STUN 服务器
+
+Compose 默认使用 `stun:${TURN_DOMAIN}:3478`。如需加入另一网络上的 STUN 服务器，在 `deploy/.env` 中填写完整列表：
+
+```dotenv
+STUN_URLS=stun:turn.example.com:3478,stun:stun.example.net:3478
+```
+
+直接运行 `open-remote signal` 时，可以重复传入 `-stun-url`，也可以用逗号分隔多个地址。信令服务按配置顺序去重后将全部地址下发给双方。每台 STUN 服务器都能看到向其发起请求的设备的公网地址。TURN 配置不受影响。
+
 ## 中继控制
 
 ### 仅允许直连（启动级开关）
