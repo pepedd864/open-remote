@@ -283,12 +283,33 @@ class _Session {
   int? texture;
   String? decoder;
   (int, int)? size;
+  Future<void> _stdinQueue = Future<void>.value();
+
+  Future<void> _enqueueStdin(Future<void> Function() action) {
+    final next = _stdinQueue.then((_) async {
+      if (stopped) return;
+      await action();
+    });
+    _stdinQueue = next.catchError((_) {});
+    return next;
+  }
+
   void command(_Map m) {
     if (stopped) return;
     if (host) {
-      process.stdin.add(hostCommand(m));
+      final frame = hostCommand(m);
+      unawaited(
+        _enqueueStdin(() async {
+          process.stdin.add(frame);
+        }).catchError((_) {}),
+      );
     } else {
-      process.stdin.writeln(jsonEncode(m));
+      final line = jsonEncode(m);
+      unawaited(
+        _enqueueStdin(() async {
+          process.stdin.writeln(line);
+        }).catchError((_) {}),
+      );
     }
   }
 
@@ -464,7 +485,7 @@ class _Session {
     microphone?.close();
     stopped = true;
     detach();
-    process.stdin.close().ignore();
+    unawaited(_stdinQueue.whenComplete(() => process.stdin.close().ignore()));
     process.kill();
     for (final t in opened.keys.toList()) {
       hide(t);
@@ -513,12 +534,17 @@ class _Session {
     try {
       await for (final (kind, chunk) in mediaFrames(child.stdout)) {
         if (worker != child) return;
-        // Never splice an end-session command into a partial worker frame.
-        final header = Uint8List(5)..[0] = kind;
-        ByteData.sublistView(header).setUint32(1, chunk.length);
-        process.stdin.add(header);
-        process.stdin.add(chunk);
-        await process.stdin.flush();
+        // Never splice an end-session command into a partial worker frame, and
+        // serialize flush() with command()/stop() so IOSink never throws
+        // "Bad state: StreamSink is bound to a stream".
+        final frame = Uint8List(5 + chunk.length)..[0] = kind;
+        ByteData.sublistView(frame).setUint32(1, chunk.length);
+        frame.setRange(5, frame.length, chunk);
+        await _enqueueStdin(() async {
+          if (worker != child) return;
+          process.stdin.add(frame);
+          await process.stdin.flush();
+        });
       }
     } catch (_) {
       /* Close the session if the worker or agent disappears. */
