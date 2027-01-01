@@ -63,6 +63,11 @@ void FitAspectEven(int src_w, int src_h, int limit_w, int limit_h, int& out_w, i
   out_h = std::max(2, h & ~1);
 }
 
+int VaapiBufferSize(int bitrate) {
+  const int clamped = std::clamp(bitrate, 300000, 100000000);
+  return std::max(clamped, 1000000);
+}
+
 #ifdef OPENREMOTE_FFMPEG_SDK
 namespace {
 
@@ -269,6 +274,7 @@ struct LinuxFfmpegEncoder::Impl {
   AVPixelFormat sw_fmt = AV_PIX_FMT_YUV420P;
   AVBufferRef* hw_device = nullptr;
   AVBufferRef* hw_frames = nullptr;
+  const AVCodec* vaapi_enc = nullptr;
   AVCodecContext* codec = nullptr;
   AVFrame* sw_frame = nullptr;
   AVFrame* hw_frame = nullptr;
@@ -281,6 +287,7 @@ struct LinuxFfmpegEncoder::Impl {
     if (codec) api.avcodec_free_context(&codec);
     if (hw_frames) api.av_buffer_unref(&hw_frames);
     if (hw_device) api.av_buffer_unref(&hw_device);
+    vaapi_enc = nullptr;
   }
 
   void FreeFramesAndSws() {
@@ -332,6 +339,50 @@ struct LinuxFfmpegEncoder::Impl {
     ctx->color_range = AVCOL_RANGE_MPEG;
   }
 
+  bool OpenVaapiCodec(const AVCodec* enc) {
+    if (!enc || !hw_device || !hw_frames) return false;
+
+    auto open_attempt = [&](const char* rc_mode, int profile) -> bool {
+      if (codec) api.avcodec_free_context(&codec);
+      codec = api.avcodec_alloc_context3(enc);
+      if (!codec) return false;
+      ApplyCommonCodecFields(codec);
+      codec->pix_fmt = AV_PIX_FMT_VAAPI;
+      codec->sw_pix_fmt = AV_PIX_FMT_NV12;
+      codec->hw_device_ctx = api.av_buffer_ref(hw_device);
+      codec->hw_frames_ctx = api.av_buffer_ref(hw_frames);
+      if (rc_mode && std::strcmp(rc_mode, "VBR") == 0) {
+        codec->rc_max_rate = std::min<int64_t>(static_cast<int64_t>(bitrate) * 2, 100000000);
+      }
+      codec->rc_buffer_size = VaapiBufferSize(bitrate);
+      codec->rc_initial_buffer_occupancy = codec->rc_buffer_size * 3 / 4;
+      codec->profile = profile;
+      if (!hevc) {
+        codec->level = H264Level(out_w, out_h, fps, bitrate);
+      }
+      AVDictionary* opts = nullptr;
+      if (rc_mode && *rc_mode) api.av_dict_set(&opts, "rc_mode", rc_mode, 0);
+      api.av_dict_set(&opts, "async_depth", "1", 0);
+      if (!hevc) api.av_dict_set(&opts, "aud", "0", 0);
+      const int rc = api.avcodec_open2(codec, enc, &opts);
+      api.av_dict_free(&opts);
+      return rc >= 0;
+    };
+
+    const int primary_profile = hevc ? AV_PROFILE_HEVC_MAIN : AV_PROFILE_H264_HIGH;
+    if (open_attempt("VBR", primary_profile) || open_attempt("CBR", primary_profile) ||
+        open_attempt(nullptr, primary_profile)) {
+      return true;
+    }
+    if (!hevc && (open_attempt("VBR", AV_PROFILE_H264_CONSTRAINED_BASELINE) ||
+                  open_attempt("CBR", AV_PROFILE_H264_CONSTRAINED_BASELINE) ||
+                  open_attempt(nullptr, AV_PROFILE_H264_CONSTRAINED_BASELINE))) {
+      return true;
+    }
+    if (codec) api.avcodec_free_context(&codec);
+    return false;
+  }
+
   bool TryOpenVaapi() {
     const char* name = hevc ? "hevc_vaapi" : "h264_vaapi";
     const AVCodec* enc = api.avcodec_find_encoder_by_name(name);
@@ -352,37 +403,13 @@ struct LinuxFfmpegEncoder::Impl {
       pool->initial_pool_size = 4;
       if (api.av_hwframe_ctx_init(hw_frames) < 0) continue;
 
-      auto open_attempt = [&](const char* rc_mode) -> bool {
-        if (codec) api.avcodec_free_context(&codec);
-        codec = api.avcodec_alloc_context3(enc);
-        if (!codec) return false;
-        ApplyCommonCodecFields(codec);
-        codec->pix_fmt = AV_PIX_FMT_VAAPI;
-        codec->sw_pix_fmt = AV_PIX_FMT_NV12;
-        codec->hw_device_ctx = api.av_buffer_ref(hw_device);
-        codec->hw_frames_ctx = api.av_buffer_ref(hw_frames);
-        codec->rc_buffer_size = std::max(bitrate / std::max(fps, 1) * 2, 128000);
-        if (!hevc) {
-          codec->profile = AV_PROFILE_H264_CONSTRAINED_BASELINE;
-          codec->level = H264Level(out_w, out_h, fps, bitrate);
-        } else {
-          codec->profile = AV_PROFILE_HEVC_MAIN;
-        }
-        AVDictionary* opts = nullptr;
-        if (rc_mode && *rc_mode) api.av_dict_set(&opts, "rc_mode", rc_mode, 0);
-        api.av_dict_set(&opts, "async_depth", "1", 0);
-        if (!hevc) api.av_dict_set(&opts, "aud", "0", 0);
-        const int rc = api.avcodec_open2(codec, enc, &opts);
-        api.av_dict_free(&opts);
-        return rc >= 0;
-      };
-
-      if (open_attempt("CBR") || open_attempt("VBR") || open_attempt(nullptr)) {
+      if (OpenVaapiCodec(enc)) {
         if (!InitSwsAndBuffers(AV_PIX_FMT_NV12)) {
           CloseCodec();
           continue;
         }
         kind = Backend::Vaapi;
+        vaapi_enc = enc;
         vaapi_device = dev;
         backend_id = name;
         display_name = hevc ? "H.265 · VAAPI" : "H.264 · VAAPI";
@@ -573,8 +600,16 @@ struct LinuxFfmpegEncoder::Impl {
       return true;
     }
     if (kind == Backend::Vaapi) {
+      // FFmpeg's vaapi_encode only reads bit_rate/rc_buffer_size during avcodec_open2.
+      // Reopen the codec context (reusing hw_device/hw_frames) when bitrate changes
+      // significantly (>=15%), matching OpenH264 so GCC probing does not flood IDRs.
+      if (std::abs(static_cast<int64_t>(target) - static_cast<int64_t>(bitrate)) * 100 <
+          static_cast<int64_t>(bitrate) * 15) {
+        return true;
+      }
       bitrate = target;
-      codec->bit_rate = codec->rc_max_rate = bitrate;
+      if (!OpenVaapiCodec(vaapi_enc)) return false;
+      force_next_idr = true;
       return true;
     }
     return false;
