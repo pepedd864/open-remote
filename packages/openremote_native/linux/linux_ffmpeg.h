@@ -61,5 +61,6 @@ class LinuxFfmpegEncoder {
 // Exposed for unit tests.
 bool StartsWithParameterSets(const uint8_t* data, size_t size, bool hevc);
 void FitAspectEven(int src_w, int src_h, int limit_w, int limit_h, int& out_w, int& out_h);
+int VaapiBufferSize(int bitrate);
 
 }  // namespace openremote_linux

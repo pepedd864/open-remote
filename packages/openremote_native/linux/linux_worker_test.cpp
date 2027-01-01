@@ -141,6 +141,10 @@ void TestFfmpegHelpers() {
   CHECK(StartsWithParameterSets(h264_sps, sizeof(h264_sps), false));
   CHECK(!StartsWithParameterSets(h264_idr_only, sizeof(h264_idr_only), false));
   CHECK(StartsWithParameterSets(hevc_vps, sizeof(hevc_vps), true));
+
+  CHECK(VaapiBufferSize(300000) == 1000000);
+  CHECK(VaapiBufferSize(2000000) == 2000000);
+  CHECK(VaapiBufferSize(10000000) == 10000000);
 }
 
 void TestDisplaySanitize() {
