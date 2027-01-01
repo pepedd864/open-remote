@@ -725,13 +725,42 @@ class _LinuxChannel extends MethodChannel {
 
   Future<Object?> start(bool host, _Map a) async {
     final id = '${++next}';
+    var hostAudio = false;
+    var hostCodecs = const ['h264'];
+    var hostH264Hardware = false;
+    if (host) {
+      final _Map info;
+      try {
+        final probe = await Process.run(_worker, [
+          '--probe',
+        ]).timeout(const Duration(seconds: 10));
+        info = jsonDecode(probe.stdout) as _Map;
+      } catch (_) {
+        throw PlatformException(code: 'permission-screen');
+      }
+      final codecs = (info['codecs'] as List? ?? const [])
+          .whereType<String>()
+          .where((c) => c.isNotEmpty)
+          .toList();
+      if (info['x11'] != true || codecs.isEmpty) {
+        throw PlatformException(code: 'permission-screen');
+      }
+      hostCodecs = codecs;
+      hostH264Hardware = info['h264Hardware'] == true;
+      hostAudio = info['audio'] == true;
+    }
     final p = await _start(_helper, [
       host ? 'agent' : 'viewer',
       '-server',
       a['server'],
-      if (host) ...['-resident', '-account', '-prepare-video'],
+      if (host) ...[
+        '-resident',
+        '-account',
+        '-prepare-video',
+        if (hostH264Hardware) '-h264-hardware',
+      ],
       '-codecs',
-      'h264',
+      host ? hostCodecs.join(',') : 'h264',
     ]);
     final s = _Session(id, host, p, (event) {
       handler?.call(
@@ -743,14 +772,7 @@ class _LinuxChannel extends MethodChannel {
     });
     try {
       if (host) {
-        final probe = await Process.run(_worker, [
-          '--probe',
-        ]).timeout(const Duration(seconds: 10));
-        final info = jsonDecode(probe.stdout) as _Map;
-        if (info['x11'] != true || (info['codecs'] as List).isEmpty) {
-          throw PlatformException(code: 'permission-screen');
-        }
-        s.audio = info['audio'] == true;
+        s.audio = hostAudio;
         s.command({
           'token': a['token'],
           'takeoverApproval': true,
