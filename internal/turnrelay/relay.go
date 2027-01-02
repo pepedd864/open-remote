@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/pion/logging"
-	"github.com/pion/turn/v4"
+	"github.com/pion/turn/v5"
 )
 
 const Realm = "open-remote"
@@ -63,16 +63,19 @@ func password(secret, username string) string {
 }
 
 func authHandler(secret string) turn.AuthHandler {
-	return func(username, realm string, _ net.Addr) ([]byte, bool) {
+	return func(req *turn.RequestAttributes) (string, []byte, bool) {
+		username, realm := req.Username, req.Realm
 		stamp, nonce, ok := strings.Cut(username, ":")
 		expiry, err := strconv.ParseInt(stamp, 10, 64)
 		now := time.Now()
 		if !ok || err != nil || realm != Realm || len(nonce) != 16 || expiry <= now.Unix() || expiry > now.Add(25*time.Hour).Unix() {
-			return nil, false
+			return "", nil, false
 		}
-		return turn.GenerateAuthKey(username, realm, password(secret, username)), true
+		return username, turn.GenerateAuthKey(username, realm, password(secret, username)), true
 	}
 }
+
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
 
 var nonPublicRanges = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
@@ -83,12 +86,22 @@ var nonPublicRanges = []netip.Prefix{
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	// Exclude special-use, transition and documentation prefixes inside
+	// the current global unicast range (IANA IPv6 Special-Purpose Registry).
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3ffe::/16"),
+	netip.MustParsePrefix("3fff::/20"),
 }
 
 func publicPeer(ip net.IP) bool {
 	addr, ok := netip.AddrFromSlice(ip)
 	addr = addr.Unmap()
-	if !ok || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+	if !ok || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	if addr.Is6() && !globalIPv6.Contains(addr) {
 		return false
 	}
 	for _, prefix := range nonPublicRanges {
@@ -103,34 +116,55 @@ func Open(config Config) (*Relay, error) {
 	if len(config.Secret) < 32 {
 		return nil, fmt.Errorf("OPENREMOTE_TURN_SECRET must contain at least 32 bytes")
 	}
-	if config.MinPort == 0 || config.MaxPort < config.MinPort || config.PublicIP.To4() == nil || net.ParseIP(config.RelayBind).To4() == nil {
-		return nil, fmt.Errorf("TURN needs valid IPv4 addresses and a UDP allocation range")
+	if config.MinPort == 0 || config.MaxPort < config.MinPort {
+		return nil, fmt.Errorf("TURN needs a valid UDP allocation range")
+	}
+	bind := net.ParseIP(config.RelayBind)
+	if bind == nil || config.PublicIP.To16() == nil {
+		return nil, fmt.Errorf("TURN needs valid relay-bind and public-ip addresses")
 	}
 	listenIP, _, err := net.SplitHostPort(config.Listen)
 	if err != nil {
 		return nil, err
 	}
+	// One relay serves one address family. Keep :port and hostnames working
+	// by letting the family-specific listeners resolve them.
+	listen := net.ParseIP(listenIP)
+	ipv4 := config.PublicIP.To4() != nil
+	if (bind.To4() != nil) != ipv4 || (listen != nil && (listen.To4() != nil) != ipv4) {
+		return nil, fmt.Errorf("TURN listen, relay-bind and public-ip must use the same address family")
+	}
 	if config.AllowLoopback {
-		if !net.ParseIP(listenIP).IsLoopback() || !net.ParseIP(config.RelayBind).IsLoopback() || !config.PublicIP.IsLoopback() {
+		if !listen.IsLoopback() || !bind.IsLoopback() || !config.PublicIP.IsLoopback() {
 			return nil, fmt.Errorf("local TURN tests require loopback for all addresses")
 		}
 	} else if !publicPeer(config.PublicIP) {
-		return nil, fmt.Errorf("specify a public IPv4 address for TURN")
+		return nil, fmt.Errorf("specify a public IPv4 or IPv6 address for TURN")
 	}
-	conn, err := net.ListenPacket("udp4", config.Listen)
+	udp, tcp, loopback := "udp6", "tcp6", net.IPv6loopback
+	if ipv4 {
+		udp, tcp, loopback = "udp4", "tcp4", net.IPv4(127, 0, 0, 1)
+	}
+	conn, err := net.ListenPacket(udp, config.Listen)
 	if err != nil {
 		return nil, err
 	}
-	portRange := &turn.RelayAddressGeneratorPortRange{RelayAddress: config.PublicIP.To4(), Address: config.RelayBind, MinPort: config.MinPort, MaxPort: config.MaxPort}
-	var generator turn.RelayAddressGenerator = portRange
-	localIP := net.ParseIP(config.RelayBind).To4()
-	if localIP.IsUnspecified() {
-		localIP = net.IPv4(127, 0, 0, 1)
+	localIP := bind
+	if bind.IsUnspecified() {
+		localIP = loopback
 	}
-	if !config.PublicIP.Equal(localIP) {
-		generator = &localRelayGenerator{RelayAddressGeneratorPortRange: portRange, localIP: localIP, allocations: make(map[int]*localRelayConn)}
+	var generator turn.RelayAddressGenerator = &localRelayGenerator{
+		RelayAddressGeneratorPortRange: &turn.RelayAddressGeneratorPortRange{
+			RelayAddress: config.PublicIP, Address: bind.String(), MinPort: config.MinPort, MaxPort: config.MaxPort,
+		},
+		network: udp, localIP: localIP, allocations: make(map[int]*localRelayConn),
 	}
-	peerAllowed := func(_ net.Addr, ip net.IP) bool { return publicPeer(ip) || (config.AllowLoopback && ip.IsLoopback()) }
+	peerAllowed := func(_ net.Addr, ip net.IP) bool {
+		if (ip.To4() != nil) != ipv4 {
+			return false
+		}
+		return publicPeer(ip) || (config.AllowLoopback && ip.IsLoopback())
+	}
 	var m *meter
 	var events turn.EventHandler
 	if config.StatsListen != "" {
@@ -152,7 +186,7 @@ func Open(config Config) (*Relay, error) {
 	}
 	var listener net.Listener
 	if config.TCP {
-		listener, err = net.Listen("tcp4", conn.LocalAddr().String())
+		listener, err = net.Listen(tcp, conn.LocalAddr().String())
 		if err != nil {
 			conn.Close()
 			return nil, err
