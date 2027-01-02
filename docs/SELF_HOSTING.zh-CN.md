@@ -10,7 +10,7 @@ OpenRemote 的服务端由两个组件构成：`open-remote signal` 负责账号
 ## 准备环境
 
 - 一台安装 Docker 与 Docker Compose 的 Linux 服务器。
-- 一个公网 IPv4 地址。
+- 默认 Compose 模板需要公网 IPv4 地址。使用 IPv6 时，请参阅[独立部署 IPv6 中继](#独立部署-ipv6-中继)。
 - 两个指向该公网 IP 的域名：一个用于账号与信令（`PUBLIC_DOMAIN`），一个用于 STUN / TURN 中继（`TURN_DOMAIN`）。
 - 一个可发信的 SMTP 账号（用于发送账号注册与邀请验证码）。
 
@@ -43,6 +43,21 @@ docker compose up -d --build
 | 49160–49259 | UDP | TURN 中继媒体流量 |
 
 两端使用同一中继实例时，实例会在本机直接转发两端分配的流量，避免重复消耗公网出站带宽；单端中继和跨实例中继需要将分配的 UDP 端口按原端口映射到可达的公网 IPv4。
+
+## 独立部署 IPv6 中继
+
+每个中继进程的监听地址、分配的 UDP 地址和对端地址使用同一地址族。使用 IPv6 时，为中继单独设置 AAAA 记录，例如 `turn.example.com`。两端都需要能访问 IPv6。默认 Compose 模板仍按 IPv4 配置网络和端口。
+
+如果公网 IPv6 地址直接配置在主机网卡上，将 `TURN_PUBLIC_IP` 设为该地址，变量值不带方括号。导出与信令服务相同的 `OPENREMOTE_TURN_SECRET`，运行独立中继：
+
+```sh
+open-remote relay -listen="[${TURN_PUBLIC_IP}]:3478" \
+  -relay-bind="${TURN_PUBLIC_IP}" -public-ip="${TURN_PUBLIC_IP}" -tcp
+```
+
+给 `signal` 传入 `-stun-url=stun:turn.example.com:3478`、`-turn-url=turn:turn.example.com:3478?transport=udp` 和 `-turn-tcp-url=turn:turn.example.com:3478?transport=tcp`，信令服务继续使用 HTTPS。放行 IPv6 的 UDP 和 TCP 3478 端口，以及 UDP 49160–49259 端口。TCP 用于客户端接入 TURN，中继分配的端口仍使用 UDP。
+
+容器有 IPv6 路由或端口映射时，可用 `-listen=[::]:3478 -relay-bind=::` 绑定所有 IPv6 接口。公网地址上的分配端口仍需按原端口转发至中继。公网地址变化后，请更新 DNS，并使用新地址重启中继。
 
 ## 中继控制
 

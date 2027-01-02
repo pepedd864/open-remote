@@ -984,10 +984,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 SPDX-FileCopyrightText: 2023 The Pion community <https://pion.ly>
-SPDX-FileCopyrightText: 2024 The Pion community <https://pion.ly>
 github.com/pion/logging v0.2.4
-github.com/pion/turn/v4 v4.1.4
-=================================================================================================================================================================================================
+================================================================================================
 
 MIT License
 

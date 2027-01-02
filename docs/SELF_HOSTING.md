@@ -10,7 +10,7 @@ The OpenRemote server consists of two components: `open-remote signal` handles a
 ## Prerequisites
 
 - A Linux host with Docker and Docker Compose.
-- A public IPv4 address.
+- A public IPv4 address for the default Compose stack. For a standalone relay, see [Standalone IPv6 relay](#standalone-ipv6-relay).
 - Two domain names pointing to that IP: one for accounts and signaling (`PUBLIC_DOMAIN`), and one for STUN / TURN (`TURN_DOMAIN`).
 - An SMTP account to send verification and invitation emails.
 
@@ -43,6 +43,21 @@ Open these ports in your firewall and cloud security group:
 | 49160–49259 | UDP | Relayed TURN media traffic |
 
 When both peers use the same relay instance, traffic between their allocations is forwarded locally to avoid consuming extra public outbound bandwidth. Single-sided and cross-instance relaying requires the allocated UDP ports to map 1:1 to a reachable public IPv4 address.
+
+## Standalone IPv6 relay
+
+A relay process uses one address family for its listeners, UDP allocations and peers. For IPv6, point a dedicated AAAA record such as `turn.example.com` at the relay. Both clients need IPv6 connectivity to use this relay. The default Compose network and port bindings still target IPv4.
+
+On a host with the public IPv6 address assigned locally, set `TURN_PUBLIC_IP` to that address without brackets and export the same `OPENREMOTE_TURN_SECRET` as on the signaling server. Start the standalone relay with:
+
+```sh
+open-remote relay -listen="[${TURN_PUBLIC_IP}]:3478" \
+  -relay-bind="${TURN_PUBLIC_IP}" -public-ip="${TURN_PUBLIC_IP}" -tcp
+```
+
+Pass `-stun-url=stun:turn.example.com:3478`, `-turn-url=turn:turn.example.com:3478?transport=udp` and `-turn-tcp-url=turn:turn.example.com:3478?transport=tcp` to `signal`. Keep HTTPS for signaling. Allow IPv6 UDP and TCP on 3478 and UDP on 49160–49259. TCP carries client connections to TURN. Relay allocations still use UDP.
+
+For a routed container or port mapping, `-listen=[::]:3478 -relay-bind=::` binds to all IPv6 interfaces. The advertised address must still route the allocation ports to the relay unchanged. When the public address changes, update DNS and restart the relay with the new address.
 
 ## Relay control
 

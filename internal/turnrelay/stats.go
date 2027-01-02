@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/pion/turn/v4"
+	"github.com/pion/turn/v5"
 )
 
 const maxStatsUsers = 16384
@@ -58,8 +58,8 @@ type meterConn struct {
 	channels    sync.Map
 }
 
-func (m *meter) AllocatePacketConn(network string, port int) (net.PacketConn, net.Addr, error) {
-	c, a, e := m.RelayAddressGenerator.AllocatePacketConn(network, port)
+func (m *meter) AllocatePacketConn(conf turn.AllocateListenerConfig) (net.PacketConn, net.Addr, error) {
+	c, a, e := m.RelayAddressGenerator.AllocatePacketConn(conf)
 	if e != nil {
 		return nil, nil, e
 	}
@@ -97,7 +97,7 @@ func (m *meter) created(_, _ net.Addr, _, user, _ string, a net.Addr, _ int) {
 func (m *meter) permission(add bool) func(net.Addr, net.Addr, string, string, string, net.Addr, net.IP) {
 	return func(_, _ net.Addr, _, _, _ string, a net.Addr, ip net.IP) {
 		if c := m.ports[a.(*net.UDPAddr).Port].Load(); c != nil {
-			key := maphash.Bytes(c.seed, ip.To4())
+			key := maphash.Bytes(c.seed, ip.To16())
 			if add {
 				c.permissions.Store(key, true)
 			} else {
@@ -116,7 +116,7 @@ func (m *meter) channel(add bool) func(net.Addr, net.Addr, string, string, strin
 	return func(_, _ net.Addr, _, _, _ string, a, peer net.Addr, _ uint16) {
 		if c := m.ports[a.(*net.UDPAddr).Port].Load(); c != nil {
 			addr := peer.(*net.UDPAddr)
-			key := channelKey{maphash.Bytes(c.seed, addr.IP.To4()), addr.Port}
+			key := channelKey{maphash.Bytes(c.seed, addr.IP.To16()), addr.Port}
 			if add {
 				c.channels.Store(key, true)
 			} else {
@@ -126,7 +126,7 @@ func (m *meter) channel(add bool) func(net.Addr, net.Addr, string, string, strin
 	}
 }
 func (c *meterConn) allowed(peer *net.UDPAddr) bool {
-	key := maphash.Bytes(c.seed, peer.IP.To4())
+	key := maphash.Bytes(c.seed, peer.IP.To16())
 	if _, ok := c.permissions.Load(key); ok {
 		return true
 	}

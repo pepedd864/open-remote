@@ -386,9 +386,9 @@ func serve(ctx context.Context, args []string) error {
 
 func relay(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("relay", flag.ExitOnError)
-	listen := flags.String("listen", "127.0.0.1:3478", "TURN listen address (IPv4)")
+	listen := flags.String("listen", "127.0.0.1:3478", "TURN listen address (IPv4 or bracketed IPv6 with port)")
 	bind := flags.String("relay-bind", "127.0.0.1", "bind address for allocated UDP sockets")
-	publicIP := flags.String("public-ip", "", "public IPv4 address advertised in allocations")
+	publicIP := flags.String("public-ip", "", "public IPv4 or IPv6 address advertised in allocations")
 	minPort := flags.Uint("min-port", 49160, "lowest allocation port")
 	maxPort := flags.Uint("max-port", 49259, "highest allocation port")
 	tcp := flags.Bool("tcp", false, "also accept TURN clients over TCP")
